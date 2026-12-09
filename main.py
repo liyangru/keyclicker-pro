@@ -54,6 +54,7 @@ from engine import (
     ParallelRunner,
     RunConfig,
     TaskGroup,
+    check_condition,
     run_once,
 )
 from widgets import (
@@ -79,7 +80,7 @@ HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
 PAGE_EMPTY = 9
-COND_INDEX = {"none": 0, "color": 1, "image": 2, "ocr": 3, "window": 4, "wstate": 4}
+COND_INDEX = {"none": 0, "color": 1, "image": 2, "ocr": 3, "window": 4, "wstate": 5}
 
 
 def _app_dir() -> Path:
@@ -641,7 +642,13 @@ class MainWindow(QMainWindow):
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(10)
-        col.addWidget(self._build_inspector(), 0)
+        inspector = self._build_inspector()
+        insp_scroll = QScrollArea()
+        insp_scroll.setWidgetResizable(True)
+        insp_scroll.setFrameShape(QFrame.NoFrame)
+        insp_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        insp_scroll.setWidget(inspector)
+        col.addWidget(insp_scroll, 3)
         col.addWidget(self._build_log(), 1)
         return col
 
@@ -686,7 +693,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.pages)
 
         lay.addWidget(Divider())
-        lay.addLayout(self._build_condition_row())
+        lay.addWidget(self._build_condition_panel())
         lay.addWidget(Divider())
 
         common = QHBoxLayout()
@@ -713,204 +720,250 @@ class MainWindow(QMainWindow):
         self.tg_enabled.toggled.connect(self._commit_action)
         return card
 
-    def _build_condition_row(self) -> QHBoxLayout:
+    def _build_condition_panel(self) -> QWidget:
+        """条件面板：按「检测方式 → 内容 → 区域 → 命中后」四步纵向排列。"""
+        box = Card()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        title = QLabel("条件触发")
+        title.setObjectName("SectionTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        self.lbl_cond_result = QLabel("尚未测试")
+        self.lbl_cond_result.setObjectName("Hint")
+        self.btn_cond_test = QPushButton("测试条件")
+        self.btn_cond_test.setObjectName("Mini")
+        self.btn_cond_test.setCursor(Qt.PointingHandCursor)
+        self.btn_cond_test.setToolTip("按当前设置立即判断一次")
+        self.btn_cond_test.clicked.connect(self._test_condition)
+        self.btn_cond_clear = QPushButton("清除")
+        self.btn_cond_clear.setObjectName("Mini")
+        self.btn_cond_clear.setCursor(Qt.PointingHandCursor)
+        self.btn_cond_clear.setToolTip("恢复为无条件")
+        self.btn_cond_clear.clicked.connect(self._clear_condition)
+        head.addWidget(self.lbl_cond_result)
+        head.addWidget(self.btn_cond_test)
+        head.addWidget(self.btn_cond_clear)
+        lay.addLayout(head)
+
+        self.lbl_cond_summary = QLabel("每次都执行，不做判断")
+        self.lbl_cond_summary.setObjectName("Hint")
+        self.lbl_cond_summary.setWordWrap(True)
+        lay.addWidget(self.lbl_cond_summary)
+
+        kind_row = QHBoxLayout()
+        kind_lab = QLabel("① 检测方式")
+        kind_lab.setObjectName("FieldLabel")
+        kind_row.addWidget(kind_lab)
+        self.cb_cond = Segmented([
+            ("none", "无条件"), ("color", "找色"), ("image", "找图"),
+            ("ocr", "找字"), ("window", "窗口"), ("wstate", "状态"),
+        ], "none")
+        tips = [
+            "直接执行，不判断",
+            "最快。在区域内找指定颜色，适合固定图标/血条/按钮",
+            "最快。用截图模板匹配，固定画面最准",
+            "最慢。识别任意文字，适合动态数字/中文提示",
+            "判断绑定窗口的标题是否包含指定文字",
+            "判断窗口是正常、最大化还是最小化",
+        ]
+        for btn, tip in zip(self.cb_cond.findChildren(QPushButton), tips):
+            btn.setToolTip(tip)
+        kind_row.addWidget(self.cb_cond, 1)
+        lay.addLayout(kind_row)
+
+        self.cond_stack = DynamicStack()
+        lay.addWidget(self.cond_stack)
+
+        def new_page(hint_text: str) -> QVBoxLayout:
+            w = QWidget()
+            l = QVBoxLayout(w)
+            l.setContentsMargins(0, 0, 0, 0)
+            l.setSpacing(6)
+            hint = QLabel(hint_text)
+            hint.setObjectName("Hint")
+            hint.setWordWrap(True)
+            l.addWidget(hint)
+            self.cond_stack.addWidget(w)
+            return l
+
+        # 0 无条件
+        new_page("不检查任何条件，每次都会执行本动作。")
+
+        # 1 找色
+        l1 = new_page("先框选判定区域，再用「取色」吸取目标颜色。容差越大越容易命中，0 最严格。")
         row = QHBoxLayout()
-        row.setSpacing(9)
-
-        lab = QLabel("条件")
-        lab.setObjectName("FieldLabel")
-        self.cb_cond = QComboBox()
-        for key, text in COND_KINDS.items():
-            self.cb_cond.addItem(text, key)
-        self.cb_cond.setFixedWidth(108)
-        self.cb_cond.setMinimumHeight(32)
-        self.cb_cond.currentIndexChanged.connect(self._on_cond_kind)
-
-        self.cond_stack = QStackedWidget()
-        self.cond_stack.setFixedHeight(34)
-
-        # 0 无
-        p0 = QWidget()
-        l0 = QHBoxLayout(p0)
-        l0.setContentsMargins(0, 0, 0, 0)
-        hint = QLabel("不设条件，直接执行")
-        hint.setObjectName("Hint")
-        l0.addWidget(hint)
-        l0.addStretch(1)
-        self.cond_stack.addWidget(p0)
-
-        # 1 找色（点或区域）
-        p1 = QWidget()
-        l1 = QHBoxLayout(p1)
-        l1.setContentsMargins(0, 0, 0, 0)
-        l1.setSpacing(6)
-        b1 = QPushButton("框选区域")
-        b1.setObjectName("Mini")
-        b1.setMinimumHeight(32)
-        b1.setCursor(Qt.PointingHandCursor)
-        b1.setToolTip("拖出一个判定区域；只点一个点也可以")
-        b1.clicked.connect(lambda: self._start_region_pick("color"))
-        self.lbl_area_c = QLabel("未选择")
-        self.lbl_area_c.setObjectName("Hint")
-        self.lbl_area_c.setMinimumWidth(150)
         b2 = QPushButton("取色")
         b2.setObjectName("Mini")
-        b2.setMinimumHeight(32)
         b2.setCursor(Qt.PointingHandCursor)
-        b2.setToolTip("2.5 秒后取鼠标位置的颜色，并把判定区域设为该点")
+        b2.setToolTip("2.5 秒后读取鼠标位置的颜色，并把判定区域设为该点")
         b2.clicked.connect(self._pick_cond_color)
         self.sw_color = QLabel()
-        self.sw_color.setFixedSize(28, 26)
+        self.sw_color.setFixedSize(30, 30)
         self.sw_color.setCursor(Qt.PointingHandCursor)
-        self.sw_color.setToolTip("点击选择颜色")
+        self.sw_color.setToolTip("点击直接选颜色")
         self.sw_color.mousePressEvent = lambda e: self._pick_swatch(self.sw_color)
         self.cd_tol = Spin(0, 120)
-        self.cd_tol.setFixedWidth(74)
-        self.cd_tol.setMinimumHeight(32)
-        self.cd_tol.setToolTip("允许的颜色误差（0-120）")
-        l1.addWidget(b1)
-        l1.addWidget(self.lbl_area_c)
-        l1.addWidget(b2)
-        l1.addWidget(self.sw_color)
-        l1.addWidget(QLabel("容差"))
-        l1.addWidget(self.cd_tol)
-        l1.addStretch(1)
-        self.cond_stack.addWidget(p1)
+        self.cd_tol.setFixedWidth(90)
+        self.cd_tol.setToolTip("0 最严格；颜色受光照/抗锯齿影响时调大")
+        row.addWidget(b2)
+        row.addWidget(self.sw_color)
+        row.addWidget(make_field("容差", self.cd_tol))
+        row.addStretch(1)
+        l1.addLayout(row)
 
-        # 2 找图 / 找字
-        p2 = QWidget()
-        l2 = QHBoxLayout(p2)
-        l2.setContentsMargins(0, 0, 0, 0)
-        l2.setSpacing(6)
-        b3 = QPushButton("截图模板")
-        b3.setObjectName("Mini")
-        b3.setMinimumHeight(32)
-        b3.setCursor(Qt.PointingHandCursor)
-        b3.setToolTip("在屏幕上框出要识别的小图（文字也可以框）")
-        b3.clicked.connect(lambda: self._start_region_pick("template"))
-        b4 = QPushButton("选图片")
-        b4.setObjectName("Mini")
-        b4.setMinimumHeight(32)
-        b4.setCursor(Qt.PointingHandCursor)
-        b4.setToolTip("从文件选择模板 PNG")
-        b4.clicked.connect(self._pick_template_file)
-        b5 = QPushButton("框选搜索区")
-        b5.setObjectName("Mini")
-        b5.setMinimumHeight(32)
-        b5.setCursor(Qt.PointingHandCursor)
-        b5.setToolTip("模板在哪块屏幕区域里找，范围越小越快")
-        b5.clicked.connect(lambda: self._start_region_pick("image"))
+        # 2 找图
+        l2 = QVBoxLayout()
+        w2 = QWidget()
+        w2.setLayout(l2)
+        h2 = QLabel("截图一小块固定图标作为模板，再框选搜索范围。范围越小越快。")
+        h2.setObjectName("Hint")
+        h2.setWordWrap(True)
+        l2.addWidget(h2)
+        r21 = QHBoxLayout()
+        b_tpl = QPushButton("截图模板")
+        b_tpl.setObjectName("Mini")
+        b_tpl.setCursor(Qt.PointingHandCursor)
+        b_tpl.clicked.connect(lambda: self._start_region_pick("template"))
+        b_file = QPushButton("选图片")
+        b_file.setObjectName("Mini")
+        b_file.setCursor(Qt.PointingHandCursor)
+        b_file.clicked.connect(self._pick_template_file)
         self.lbl_tpl = QLabel("未选模板")
         self.lbl_tpl.setObjectName("Hint")
-        self.lbl_tpl.setMinimumWidth(96)
-        self.lbl_area_i = QLabel("全屏")
-        self.lbl_area_i.setObjectName("Hint")
-        self.lbl_area_i.setMinimumWidth(120)
+        r21.addWidget(b_tpl)
+        r21.addWidget(b_file)
+        r21.addWidget(self.lbl_tpl, 1)
+        l2.addLayout(r21)
+        r22 = QHBoxLayout()
         self.cd_thresh = Spin(50, 99, " %")
-        self.cd_thresh.setFixedWidth(76)
-        self.cd_thresh.setMinimumHeight(32)
+        self.cd_thresh.setFixedWidth(110)
         self.cd_thresh.setToolTip("相似度阈值，越高越严格")
-        l2.addWidget(b3)
-        l2.addWidget(b4)
-        l2.addWidget(self.lbl_tpl)
-        l2.addWidget(b5)
-        l2.addWidget(self.lbl_area_i)
-        l2.addWidget(QLabel("阈值"))
-        l2.addWidget(self.cd_thresh)
-        l2.addStretch(1)
-        self.cond_stack.addWidget(p2)
+        r22.addWidget(make_field("匹配阈值", self.cd_thresh, "固定图标建议 80~90%"))
+        r22.addStretch(1)
+        l2.addLayout(r22)
+        self.cond_stack.addWidget(w2)
 
-        # 3 OCR 找文字
-        p_ocr = QWidget()
-        lo = QHBoxLayout(p_ocr)
-        lo.setContentsMargins(0, 0, 0, 0)
-        lo.setSpacing(6)
-        b_ocr_area = QPushButton("框选区域")
-        b_ocr_area.setObjectName("Mini")
-        b_ocr_area.setMinimumHeight(32)
-        b_ocr_area.setCursor(Qt.PointingHandCursor)
-        b_ocr_area.clicked.connect(lambda: self._start_region_pick("ocr"))
-        self.lbl_area_o = QLabel("全屏")
-        self.lbl_area_o.setObjectName("Hint")
-        self.lbl_area_o.setMinimumWidth(120)
+        # 3 OCR 找字
+        w3 = QWidget()
+        l3 = QVBoxLayout(w3)
+        h3 = QLabel("识别屏幕上任意字体。比找图慢，但不用提前截图模板。")
+        h3.setObjectName("Hint")
+        h3.setWordWrap(True)
+        l3.addWidget(h3)
+        r31 = QHBoxLayout()
         self.cd_text = QLineEdit()
-        self.cd_text.setPlaceholderText("要找的文字")
-        self.cd_text.setFixedWidth(140)
+        self.cd_text.setPlaceholderText("要找的文字，例如：开始")
         self.cd_text.setMinimumHeight(32)
-        self.cd_text.textEdited.connect(self._commit_action)
         self.cd_match = QComboBox()
         for label, key in (("包含", "contains"), ("等于", "exact"), ("正则", "regex")):
             self.cd_match.addItem(label, key)
-        self.cd_match.setFixedWidth(70)
+        self.cd_match.setFixedWidth(74)
         self.cd_match.setMinimumHeight(32)
-        self.cd_match.currentIndexChanged.connect(lambda _: self._commit_action())
+        r31.addWidget(make_field("目标文字", self.cd_text), 1)
+        r31.addWidget(make_field("匹配", self.cd_match))
+        l3.addLayout(r31)
+        r32 = QHBoxLayout()
         self.cd_ocr_conf = Spin(30, 99, " %")
         self.cd_ocr_conf.setValue(60)
-        self.cd_ocr_conf.setFixedWidth(76)
-        self.cd_ocr_conf.setMinimumHeight(32)
-        self.cd_ocr_conf.valueChanged.connect(self._commit_action)
-        b_ocr_prewarm = QPushButton("预热")
-        b_ocr_prewarm.setObjectName("Mini")
-        b_ocr_prewarm.setMinimumHeight(32)
-        b_ocr_prewarm.setToolTip("首次 OCR 需加载模型约 1~2 秒，点这里提前加载")
-        b_ocr_prewarm.clicked.connect(self._ocr_prewarm)
-        lo.addWidget(b_ocr_area)
-        lo.addWidget(self.lbl_area_o)
-        lo.addWidget(self.cd_text)
-        lo.addWidget(self.cd_match)
-        lo.addWidget(QLabel("置信"))
-        lo.addWidget(self.cd_ocr_conf)
-        lo.addWidget(b_ocr_prewarm)
-        lo.addStretch(1)
-        self.cond_stack.addWidget(p_ocr)
+        self.cd_ocr_conf.setFixedWidth(110)
+        b_warm = QPushButton("预热 OCR")
+        b_warm.setObjectName("Mini")
+        b_warm.setCursor(Qt.PointingHandCursor)
+        b_warm.setToolTip("首次加载模型约 1~2 秒，点这里提前加载")
+        b_warm.clicked.connect(self._ocr_prewarm)
+        r32.addWidget(make_field("置信度", self.cd_ocr_conf, "识别不清时调低"))
+        r32.addWidget(b_warm)
+        r32.addStretch(1)
+        l3.addLayout(r32)
+        self.cond_stack.addWidget(w3)
 
         # 4 窗口标题
-        p3 = QWidget()
-        l3 = QHBoxLayout(p3)
-        l3.setContentsMargins(0, 0, 0, 0)
-        l3.setSpacing(6)
+        w4 = QWidget()
+        l4 = QVBoxLayout(w4)
+        h4 = QLabel("检查已绑定窗口的标题是否包含指定文字。")
+        h4.setObjectName("Hint")
+        h4.setWordWrap(True)
+        l4.addWidget(h4)
         self.cd_title = QLineEdit()
-        self.cd_title.setPlaceholderText("窗口标题包含 / 状态包含：正常、最大化、最小化")
+        self.cd_title.setPlaceholderText("例如：Roblox")
         self.cd_title.setMinimumHeight(32)
-        l3.addWidget(self.cd_title, 1)
-        self.cond_stack.addWidget(p3)
+        l4.addWidget(make_field("标题包含", self.cd_title))
+        self.cond_stack.addWidget(w4)
 
+        # 5 窗口状态
+        w5 = QWidget()
+        l5 = QVBoxLayout(w5)
+        h5 = QLabel("检查窗口是正常 / 最大化 / 最小化。留空表示正常或最大化都算成立。")
+        h5.setObjectName("Hint")
+        h5.setWordWrap(True)
+        l5.addWidget(h5)
+        self.cd_state = QLineEdit()
+        self.cd_state.setPlaceholderText("正常 / 最大化 / 最小化（可留空）")
+        self.cd_state.setMinimumHeight(32)
+        l5.addWidget(make_field("状态包含", self.cd_state))
+        self.cond_stack.addWidget(w5)
+
+        # 判定区域：颜色 / 图片 / 文字共用
+        area = QHBoxLayout()
+        area.setSpacing(8)
+        al = QLabel("② 判定区域")
+        al.setObjectName("FieldLabel")
+        self.btn_cond_area = QPushButton("框选区域")
+        self.btn_cond_area.setObjectName("Mini")
+        self.btn_cond_area.setCursor(Qt.PointingHandCursor)
+        self.btn_cond_area.clicked.connect(self._pick_condition_area)
+        self.btn_cond_area_full = QPushButton("全屏")
+        self.btn_cond_area_full.setObjectName("Mini")
+        self.btn_cond_area_full.setCursor(Qt.PointingHandCursor)
+        self.btn_cond_area_full.clicked.connect(self._clear_condition_area)
+        self.lbl_cond_area = QLabel("全屏")
+        self.lbl_cond_area.setObjectName("Badge")
+        area.addWidget(al)
+        area.addWidget(self.btn_cond_area)
+        area.addWidget(self.btn_cond_area_full)
+        area.addWidget(self.lbl_cond_area, 1)
+        lay.addLayout(area)
+
+        # 命中点与失败处理
         self.cond_fail = Segmented([("skip", "跳过"), ("stop", "停止")], "skip")
-        self.cond_fail.setFixedWidth(150)
-        self.cond_fail.changed.connect(lambda _: self._commit_action())
+        self.cond_fail.setFixedWidth(140)
         self.tg_hit = ToggleSwitch(False)
-        self.tg_hit.setToolTip("找色/找图/OCR 命中后，动作点击命中位置而非固定坐标")
-        self.tg_hit.toggled.connect(lambda _: self._commit_action())
+        self.tg_hit.setToolTip("找色/找图/OCR 命中后，动作点击命中位置而不是固定坐标")
         self.hit_dx = Spin(-500, 500)
-        self.hit_dx.setFixedWidth(72)
-        self.hit_dx.setMinimumHeight(30)
+        self.hit_dx.setFixedWidth(76)
         self.hit_dx.setToolTip("命中点 X 偏移")
-        self.hit_dx.valueChanged.connect(lambda _: self._commit_action())
         self.hit_dy = Spin(-500, 500)
-        self.hit_dy.setFixedWidth(72)
-        self.hit_dy.setMinimumHeight(30)
+        self.hit_dy.setFixedWidth(76)
         self.hit_dy.setToolTip("命中点 Y 偏移")
-        self.hit_dy.valueChanged.connect(lambda _: self._commit_action())
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        bl = QLabel("③ 命中之后")
+        bl.setObjectName("FieldLabel")
+        bottom.addWidget(bl)
+        bottom.addWidget(QLabel("点命中处"))
+        bottom.addWidget(self.tg_hit)
+        bottom.addWidget(self.hit_dx)
+        bottom.addWidget(self.hit_dy)
+        bottom.addStretch(1)
+        bottom.addWidget(QLabel("不满足时"))
+        bottom.addWidget(self.cond_fail)
+        lay.addLayout(bottom)
 
-        row.addWidget(lab)
-        row.addWidget(self.cb_cond)
-        row.addWidget(self.cond_stack, 1)
-        fail_lab = QLabel("不满足时")
-        fail_lab.setObjectName("Hint")
-        row.addWidget(fail_lab)
-        row.addWidget(self.cond_fail)
-        row.addSpacing(6)
-        hit_lab = QLabel("点命中处")
-        hit_lab.setObjectName("Hint")
-        row.addWidget(hit_lab)
-        row.addWidget(self.tg_hit)
-        row.addWidget(self.hit_dx)
-        row.addWidget(self.hit_dy)
-
-        for w in (self.cd_tol, self.cd_thresh):
+        self.cb_cond.changed.connect(self._on_cond_kind)
+        for w in (self.cd_tol, self.cd_thresh, self.cd_ocr_conf):
             w.valueChanged.connect(self._commit_action)
-        self.cd_title.textEdited.connect(self._commit_action)
-        return row
+        for w in (self.cd_text, self.cd_title, self.cd_state):
+            w.textEdited.connect(self._commit_action)
+        self.cd_match.currentIndexChanged.connect(lambda _: self._commit_action())
+        self.cond_fail.changed.connect(lambda _: self._commit_action())
+        self.tg_hit.toggled.connect(lambda _: self._commit_action())
+        for w in (self.hit_dx, self.hit_dy):
+            w.valueChanged.connect(lambda _: self._commit_action())
+        return box
 
     def _page_empty(self) -> QWidget:
         page = QWidget()
@@ -1450,7 +1503,8 @@ class MainWindow(QMainWindow):
 
     def _set_editor_enabled(self, on: bool) -> None:
         for w in (self.btn_test, self.btn_del, self.ed_after, self.ed_note, self.tg_enabled,
-                  self.cb_cond, self.cond_stack, self.cond_fail):
+                  self.cb_cond, self.cond_stack, self.cond_fail, self.btn_cond_test,
+                  self.btn_cond_clear, self.btn_cond_area, self.btn_cond_area_full):
             w.setEnabled(on)
 
     def _load_action(self, a: Action) -> None:
@@ -1493,16 +1547,17 @@ class MainWindow(QMainWindow):
         self.g_ms.setValue(max(0, a.drag_ms))
         self.g_btn.set_value(a.button if a.button in ("left", "right") else "left", emit=False)
 
-        idx = list(COND_KINDS).index(a.cond) if a.cond in COND_KINDS else 0
-        self.cb_cond.setCurrentIndex(idx)
-        self.cond_stack.setCurrentIndex(COND_INDEX.get(a.cond, 0))
+        cond = a.cond if a.cond in COND_KINDS else "none"
+        self.cb_cond.set_value(cond, emit=False)
+        self.cond_stack.setCurrentIndex(COND_INDEX.get(cond, 0))
         self.cd_tol.setValue(max(0, a.cond_tol))
         self.cd_thresh.setValue(max(50, min(99, a.cond_threshold)))
         self.cd_text.setText(a.cond_text)
         mi = self.cd_match.findData(a.cond_match)
         self.cd_match.setCurrentIndex(max(0, mi))
         self.cd_ocr_conf.setValue(max(30, min(99, a.cond_ocr_conf)))
-        self.cd_title.setText(a.cond_title)
+        self.cd_title.setText(a.cond_title if cond == "window" else "")
+        self.cd_state.setText(a.cond_title if cond == "wstate" else "")
         self.cond_fail.set_value(a.cond_fail if a.cond_fail in ("skip", "stop") else "skip",
                                  emit=False)
         self.tg_hit.setChecked(a.use_hit_point)
@@ -1510,6 +1565,9 @@ class MainWindow(QMainWindow):
         self.hit_dy.setValue(a.hit_offset_y)
         self._paint_swatch(self.sw_color, a.cond_color)
         self._update_area_labels(a)
+        self._update_cond_summary(a)
+        self.lbl_cond_result.setText("尚未测试")
+        self.lbl_cond_result.setStyleSheet("")
         self.lbl_tpl.setText(os.path.basename(a.cond_image) if a.cond_image else "未选模板")
         self.l_count.setValue(max(1, a.count))
         self.l_interval.setValue(max(0, a.interval_ms))
@@ -1561,7 +1619,7 @@ class MainWindow(QMainWindow):
         a.y2 = self.g_y2.value()
         a.drag_ms = max(0, self.g_ms.value())
 
-        a.cond = self.cb_cond.currentData() or "none"
+        a.cond = self.cb_cond.value() or "none"
         if a.cond == "color":
             a.cond_tol = max(0, self.cd_tol.value())
         elif a.cond == "image":
@@ -1572,6 +1630,8 @@ class MainWindow(QMainWindow):
             a.cond_ocr_conf = max(30, min(99, self.cd_ocr_conf.value()))
         elif a.cond == "window":
             a.cond_title = self.cd_title.text().strip()
+        elif a.cond == "wstate":
+            a.cond_title = self.cd_state.text().strip()
         a.cond_fail = self.cond_fail.value()
         a.use_hit_point = self.tg_hit.isChecked()
         a.hit_offset_x = self.hit_dx.value()
@@ -1581,26 +1641,113 @@ class MainWindow(QMainWindow):
         a.note = self.ed_note.text().strip()
         a.enabled = self.tg_enabled.isChecked()
 
+        self._update_cond_summary(a)
         self._update_card(self.current)
         self._update_summary()
         self._save_timer.start()
 
-    def _on_cond_kind(self, _idx: int) -> None:
+    def _on_cond_kind(self, key: str) -> None:
         if self._syncing:
             return
-        self.cond_stack.setCurrentIndex(self.cb_cond.currentIndex())
+        self.cond_stack.setCurrentIndex(COND_INDEX.get(key, 0))
+        self.lbl_cond_result.setText("尚未测试")
+        self.lbl_cond_result.setStyleSheet("")
         self._commit_action()
 
-    def _update_area_labels(self, a: Action) -> None:
+    def _cond_area_text(self, a: Action) -> str:
         if a.cond_x2 > a.cond_x or a.cond_y2 > a.cond_y:
-            txt = f"{a.cond_x},{a.cond_y} → {a.cond_x2},{a.cond_y2}"
-        elif a.cond_x or a.cond_y:
-            txt = f"{a.cond_x},{a.cond_y}（单点）"
+            return f"{a.cond_x},{a.cond_y} → {a.cond_x2},{a.cond_y2}"
+        if a.cond_x or a.cond_y:
+            return f"{a.cond_x},{a.cond_y}（单点）"
+        return "全屏"
+
+    def _update_area_labels(self, a: Action) -> None:
+        self.lbl_cond_area.setText(self._cond_area_text(a))
+
+    def _update_cond_summary(self, a: Action) -> None:
+        """把条件翻译成一句人话，避免用户猜字段含义。"""
+        fail = "停止整条任务" if a.cond_fail == "stop" else "跳过本步"
+        area = self._cond_area_text(a)
+        if a.cond == "none":
+            text = "每一步都直接执行，不判断。"
+        elif a.cond == "color":
+            text = (f"当 {area} 内出现颜色 {a.cond_color}（容差 {a.cond_tol}）"
+                    f"→ 执行本步；否则{fail}。")
+        elif a.cond == "image":
+            tpl = os.path.basename(a.cond_image) if a.cond_image else "未选模板"
+            text = (f"当 {area} 内匹配到模板「{tpl}」（≥{a.cond_threshold}%）"
+                    f"→ 执行本步；否则{fail}。")
+        elif a.cond == "ocr":
+            mode = {"contains": "包含", "exact": "等于", "regex": "正则"}.get(
+                a.cond_match, "包含")
+            text = (f"当 {area} 内识别文字{mode}「{a.cond_text or '…'}」"
+                    f"（≥{a.cond_ocr_conf}%）→ 执行本步；否则{fail}。")
+        elif a.cond == "window":
+            text = (f"当绑定窗口标题包含「{a.cond_title or '…'}」"
+                    f"→ 执行本步；否则{fail}。")
         else:
-            txt = "未选择"
-        self.lbl_area_c.setText(txt)
-        self.lbl_area_i.setText(txt if txt != "未选择" else "全屏")
-        self.lbl_area_o.setText(txt if txt != "未选择" else "全屏")
+            want = a.cond_title or "正常或最大化"
+            text = f"当绑定窗口状态包含「{want}」→ 执行本步；否则{fail}。"
+        self.lbl_cond_summary.setText(text)
+        use_area = a.cond in ("color", "image", "ocr") and self.current >= 0
+        self.btn_cond_area.setEnabled(use_area)
+        self.btn_cond_area_full.setEnabled(use_area)
+
+    def _clear_condition(self) -> None:
+        if self.current < 0:
+            return
+        self.cb_cond.set_value("none")
+        self.lbl_cond_result.setText("尚未测试")
+        self.lbl_cond_result.setStyleSheet("")
+
+    def _pick_condition_area(self) -> None:
+        if self.current < 0:
+            return
+        a = self._flat[self.current][0]
+        kind = {"color": "color", "image": "image", "ocr": "ocr"}.get(a.cond)
+        if kind:
+            self._start_region_pick(kind)
+
+    def _clear_condition_area(self) -> None:
+        if self.current < 0:
+            return
+        a = self._flat[self.current][0]
+        a.cond_x = a.cond_y = a.cond_x2 = a.cond_y2 = 0
+        self._update_area_labels(a)
+        self._update_cond_summary(a)
+        self._commit_action()
+
+    def _test_condition(self) -> None:
+        """立即跑一次条件判断，把结果直接写在面板上。"""
+        if self.current < 0:
+            return
+        self._commit_action()
+        a = self._flat[self.current][0]
+        cfg = RunConfig()
+        for key in ("background", "coord_space", "scale_ref_w", "scale_ref_h",
+                    "use_child", "target_hwnd"):
+            setattr(cfg, key, getattr(self.cfg, key, 0))
+        if 0 <= self.gi < len(self.groups):
+            cfg.target_hwnd = self.groups[self.gi].target_hwnd
+        try:
+            ok, detail = check_condition(a, cfg)
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, f"检测出错：{exc}"
+        if a.cond == "none":
+            text = "无条件 · 永远成立"
+            color = theme.COLORS["ok"]
+        elif ok:
+            hit = ""
+            if a.cond in ("color", "image", "ocr") and (a.cond_hit_x or a.cond_hit_y):
+                hit = f" · 命中 {a.cond_hit_x},{a.cond_hit_y}"
+            text = f"成立{hit}"
+            color = theme.COLORS["ok"]
+        else:
+            text = f"不成立：{detail or '未命中'}"
+            color = theme.COLORS["danger"]
+        self.lbl_cond_result.setText(text)
+        self.lbl_cond_result.setStyleSheet(f"color:{color};")
+        self._log(f"条件测试：{text}", color)
 
     def _paint_swatch(self, label: QLabel, color: str) -> None:
         label.setStyleSheet(

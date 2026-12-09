@@ -17,6 +17,7 @@ KEY_MODES = {"press": "按下并松开", "down": "仅按下", "up": "仅松开"}
 COND_KINDS = {
     "none": "无条件", "color": "找色（最快）", "image": "找图（最快·固定画面）",
     "ocr": "找文字（慢·任意字体）", "window": "窗口标题",
+    "wstate": "窗口状态（正常/最小化/最大化）",
 }
 
 KIND_META = {
@@ -88,6 +89,9 @@ class Action:
     cond_fail: str = "skip"
     cond_hit_x: int = 0               # 运行时：命中位置（找图/OCR）
     cond_hit_y: int = 0
+    use_hit_point: bool = False       # 命中后把动作坐标改为命中点
+    hit_offset_x: int = 0
+    hit_offset_y: int = 0
 
     # 容器动作（loop / if）
     children: list = field(default_factory=list)
@@ -246,7 +250,9 @@ class RunConfig:
     background: bool = False
     target_hwnd: int = 0
     use_child: bool = True
-    coord_space: str = "screen"      # screen=屏幕坐标 / window=窗口客户区坐标（窗口移动/隐藏也能用）
+    coord_space: str = "screen"      # screen / window / scale（窗口缩放自适应）
+    scale_ref_w: int = 0              # scale 模式：录制时窗口客户区尺寸
+    scale_ref_h: int = 0
     follow_cursor: bool = False
     jitter: bool = False
     jitter_pct: int = 15
@@ -261,6 +267,13 @@ class RunConfig:
 
 def _cond_coords(a: Action, cfg: RunConfig) -> tuple[int, int, int, int]:
     x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+    if cfg.coord_space == "scale" and cfg.target_hwnd and cfg.scale_ref_w and cfg.scale_ref_h:
+        cw, ch = winapi.client_rect_size(cfg.target_hwnd)
+        x1 = int(round(x1 * cw / cfg.scale_ref_w)); y1 = int(round(y1 * ch / cfg.scale_ref_h))
+        x2 = int(round(x2 * cw / cfg.scale_ref_w)); y2 = int(round(y2 * ch / cfg.scale_ref_h))
+        tx1, ty1 = winapi.client_to_screen(cfg.target_hwnd, x1, y1)
+        tx2, ty2 = winapi.client_to_screen(cfg.target_hwnd, x2, y2)
+        return tx1, ty1, tx2, ty2
     if cfg.coord_space == "window" and cfg.target_hwnd:
         tx1, ty1 = winapi.client_to_screen(cfg.target_hwnd, x1, y1)
         tx2, ty2 = winapi.client_to_screen(cfg.target_hwnd, x2, y2)
@@ -277,7 +290,17 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
             ok = winapi.color_match(x1, y1, a.cond_color, a.cond_tol)
             return ok, f"{x1},{y1} 处不是 {a.cond_color}（容差 {a.cond_tol}）"
         hit = winapi.find_color(x1, y1, x2, y2, a.cond_color, a.cond_tol)
-        return hit is not None, f"区域 {x1},{y1}-{x2},{y2} 内没找到 {a.cond_color}（容差 {a.cond_tol}）"
+        if hit:
+            hx, hy = hit
+            if cfg.coord_space in ("window", "scale") and cfg.target_hwnd:
+                hx, hy = winapi.screen_to_client(cfg.target_hwnd, hx, hy)
+                if cfg.coord_space == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
+                    cw, ch = winapi.client_rect_size(cfg.target_hwnd)
+                    hx = int(round(hx * cfg.scale_ref_w / cw))
+                    hy = int(round(hy * cfg.scale_ref_h / ch))
+            a.cond_hit_x, a.cond_hit_y = hx, hy
+            return True, ""
+        return False, f"区域 {x1},{y1}-{x2},{y2} 内没找到 {a.cond_color}（容差 {a.cond_tol}）"
     if a.cond == "image":
         if not a.cond_image:
             return False, "还没选模板图"
@@ -293,6 +316,14 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
                                 max(0.3, a.cond_threshold / 100.0))
         if hit is None:
             return False, f"区域内没找到模板（阈值 {a.cond_threshold}%）"
+        hx, hy, _score = hit
+        if cfg.coord_space in ("window", "scale") and cfg.target_hwnd:
+            hx, hy = winapi.screen_to_client(cfg.target_hwnd, hx, hy)
+            if cfg.coord_space == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
+                cw, ch = winapi.client_rect_size(cfg.target_hwnd)
+                hx = int(round(hx * cfg.scale_ref_w / cw))
+                hy = int(round(hy * cfg.scale_ref_h / ch))
+        a.cond_hit_x, a.cond_hit_y = hx, hy
         return True, ""
     if a.cond == "ocr":
         import ocrutil
@@ -320,10 +351,24 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
             else:
                 ok = target in text
             if ok:
-                a.cond_hit_x, a.cond_hit_y = cx, cy
+                hx, hy = cx, cy
+                if cfg.coord_space in ("window", "scale") and cfg.target_hwnd:
+                    hx, hy = winapi.screen_to_client(cfg.target_hwnd, hx, hy)
+                    if cfg.coord_space == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
+                        cw, ch = winapi.client_rect_size(cfg.target_hwnd)
+                        hx = int(round(hx * cfg.scale_ref_w / cw))
+                        hy = int(round(hy * cfg.scale_ref_h / ch))
+                a.cond_hit_x, a.cond_hit_y = hx, hy
                 return True, ""
         return False, f"区域内没有识别到「{target}」（共识别 {len(hits)} 处文字）"
 
+    if a.cond == "wstate":
+        state = winapi.window_state(cfg.target_hwnd) if cfg.target_hwnd else "不存在"
+        want = a.cond_title.strip()
+        if not want:
+            return state in ("正常", "最大化"), f"窗口状态 {state}"
+        ok = want in state
+        return ok, f"窗口状态 {state}，期望包含「{want}」"
     if a.cond == "window":
         info = winapi.window_info(cfg.target_hwnd)
         if not info:
@@ -379,6 +424,15 @@ class MacroRunner(QThread):
         if self.cfg.follow_cursor and a.kind in ("click", "wheel", "drag"):
             return winapi.cursor_pos()
         x, y = a.x, a.y
+        # 条件命中点跟随（找图/OCR 命中后点命中位置）
+        if a.use_hit_point and (a.cond_hit_x or a.cond_hit_y):
+            x = a.cond_hit_x + a.hit_offset_x
+            y = a.cond_hit_y + a.hit_offset_y
+        elif self.cfg.coord_space == "scale" and self.cfg.target_hwnd:
+            cw, ch = winapi.client_rect_size(self.cfg.target_hwnd)
+            if self.cfg.scale_ref_w > 0 and self.cfg.scale_ref_h > 0:
+                x = int(round(x * cw / self.cfg.scale_ref_w))
+                y = int(round(y * ch / self.cfg.scale_ref_h))
         if self.cfg.jitter and self.cfg.offset_px > 0:
             x += random.randint(-self.cfg.offset_px, self.cfg.offset_px)
             y += random.randint(-self.cfg.offset_px, self.cfg.offset_px)
@@ -448,7 +502,10 @@ class MacroRunner(QThread):
                         if not self.window_lost:
                             self.window_lost = True
                             self.state.emit("目标窗口已关闭！请重新绑定，任务仍在继续投递")
-                    if cfg.coord_space == "window" and target:
+                    if cfg.coord_space == "scale" and target:
+                        ok_click = winapi.background_client_click_scaled(
+                            target, x, y, cfg.scale_ref_w, cfg.scale_ref_h, a.button)
+                    elif cfg.coord_space == "window" and target:
                         ok_click = winapi.background_client_click(target, x, y, a.button)
                     else:
                         ok_click = winapi.background_click(x, y, a.button, target, cfg.use_child)
@@ -519,7 +576,12 @@ class MacroRunner(QThread):
         elif a.kind == "wheel":
             x, y = self._point(a)
             if bg:
-                if cfg.coord_space == "window" and target:
+                if cfg.coord_space == "scale" and target:
+                    cw, ch = winapi.client_rect_size(target)
+                    sx = int(round(x * cw / max(1, cfg.scale_ref_w)))
+                    sy = int(round(y * ch / max(1, cfg.scale_ref_h)))
+                    ok_wheel = winapi.background_client_wheel(target, sx, sy, a.wheel_amount, a.wheel_dir)
+                elif cfg.coord_space == "window" and target:
                     ok_wheel = winapi.background_client_wheel(target, x, y, a.wheel_amount, a.wheel_dir)
                 else:
                     ok_wheel = winapi.background_wheel(x, y, a.wheel_amount, a.wheel_dir, target, cfg.use_child)

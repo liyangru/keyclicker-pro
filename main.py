@@ -74,12 +74,12 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "5.2"
+APP_VER = "6.0"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
 PAGE_EMPTY = 9
-COND_INDEX = {"none": 0, "color": 1, "image": 2, "ocr": 3, "window": 4}
+COND_INDEX = {"none": 0, "color": 1, "image": 2, "ocr": 3, "window": 4, "wstate": 4}
 
 
 def _app_dir() -> Path:
@@ -156,8 +156,9 @@ class SettingsDialog(QDialog):
         self.s_offset.setFixedWidth(84)
         self.tg_child = ToggleSwitch(cfg.use_child)
         self.seg_coord = Segmented(
-            [("screen", "屏幕坐标"), ("window", "窗口坐标")], cfg.coord_space)
-        self.seg_coord.setFixedWidth(180)
+            [("screen", "屏幕坐标"), ("window", "窗口坐标"),
+             ("scale", "自适应缩放")], cfg.coord_space)
+        self.seg_coord.setFixedWidth(280)
         self.tg_tray = ToggleSwitch(cfg.close_to_tray)
 
         def opt(widget: ToggleSwitch, text: str, tip: str = "") -> QWidget:
@@ -219,6 +220,8 @@ class SettingsDialog(QDialog):
         c.offset_px = max(0, self.s_offset.value())
         c.use_child = self.tg_child.isChecked()
         c.coord_space = self.seg_coord.value()
+        if c.coord_space == "scale" and self.group and self.group.target_hwnd:
+            c.scale_ref_w, c.scale_ref_h = winapi.client_rect_size(self.group.target_hwnd)
         c.close_to_tray = self.tg_tray.isChecked()
         self.accept()
 
@@ -867,7 +870,7 @@ class MainWindow(QMainWindow):
         l3.setContentsMargins(0, 0, 0, 0)
         l3.setSpacing(6)
         self.cd_title = QLineEdit()
-        self.cd_title.setPlaceholderText("窗口标题需要包含的文字，留空只判断窗口是否存在")
+        self.cd_title.setPlaceholderText("窗口标题包含 / 状态包含：正常、最大化、最小化")
         self.cd_title.setMinimumHeight(32)
         l3.addWidget(self.cd_title, 1)
         self.cond_stack.addWidget(p3)
@@ -875,6 +878,19 @@ class MainWindow(QMainWindow):
         self.cond_fail = Segmented([("skip", "跳过"), ("stop", "停止")], "skip")
         self.cond_fail.setFixedWidth(150)
         self.cond_fail.changed.connect(lambda _: self._commit_action())
+        self.tg_hit = ToggleSwitch(False)
+        self.tg_hit.setToolTip("找色/找图/OCR 命中后，动作点击命中位置而非固定坐标")
+        self.tg_hit.toggled.connect(lambda _: self._commit_action())
+        self.hit_dx = Spin(-500, 500)
+        self.hit_dx.setFixedWidth(72)
+        self.hit_dx.setMinimumHeight(30)
+        self.hit_dx.setToolTip("命中点 X 偏移")
+        self.hit_dx.valueChanged.connect(lambda _: self._commit_action())
+        self.hit_dy = Spin(-500, 500)
+        self.hit_dy.setFixedWidth(72)
+        self.hit_dy.setMinimumHeight(30)
+        self.hit_dy.setToolTip("命中点 Y 偏移")
+        self.hit_dy.valueChanged.connect(lambda _: self._commit_action())
 
         row.addWidget(lab)
         row.addWidget(self.cb_cond)
@@ -883,6 +899,13 @@ class MainWindow(QMainWindow):
         fail_lab.setObjectName("Hint")
         row.addWidget(fail_lab)
         row.addWidget(self.cond_fail)
+        row.addSpacing(6)
+        hit_lab = QLabel("点命中处")
+        hit_lab.setObjectName("Hint")
+        row.addWidget(hit_lab)
+        row.addWidget(self.tg_hit)
+        row.addWidget(self.hit_dx)
+        row.addWidget(self.hit_dy)
 
         for w in (self.cd_tol, self.cd_thresh):
             w.valueChanged.connect(self._commit_action)
@@ -1482,6 +1505,9 @@ class MainWindow(QMainWindow):
         self.cd_title.setText(a.cond_title)
         self.cond_fail.set_value(a.cond_fail if a.cond_fail in ("skip", "stop") else "skip",
                                  emit=False)
+        self.tg_hit.setChecked(a.use_hit_point)
+        self.hit_dx.setValue(a.hit_offset_x)
+        self.hit_dy.setValue(a.hit_offset_y)
         self._paint_swatch(self.sw_color, a.cond_color)
         self._update_area_labels(a)
         self.lbl_tpl.setText(os.path.basename(a.cond_image) if a.cond_image else "未选模板")
@@ -1547,6 +1573,9 @@ class MainWindow(QMainWindow):
         elif a.cond == "window":
             a.cond_title = self.cd_title.text().strip()
         a.cond_fail = self.cond_fail.value()
+        a.use_hit_point = self.tg_hit.isChecked()
+        a.hit_offset_x = self.hit_dx.value()
+        a.hit_offset_y = self.hit_dy.value()
 
         a.delay_after_ms = max(0, self.ed_after.value())
         a.note = self.ed_note.text().strip()
@@ -1978,24 +2007,31 @@ class MainWindow(QMainWindow):
         self._save_timer.start()
 
     def _toggle_coord_space(self) -> None:
-        if self.cfg.coord_space == "screen":
-            if not self.group or not self.group.target_hwnd:
-                self._toast("先在宏模式给当前任务组绑定窗口", theme.COLORS["warn"])
-                return
-            self.cfg.coord_space = "window"
+        order = ["screen", "window", "scale"]
+        nxt = order[(order.index(self.cfg.coord_space) + 1) % len(order)]
+        if nxt in ("window", "scale") and (not self.group or not self.group.target_hwnd):
+            self._toast("先在宏模式给当前任务组绑定窗口", theme.COLORS["warn"])
+            return
+        self.cfg.coord_space = nxt
+        if nxt == "scale" and self.group and self.group.target_hwnd:
+            self.cfg.scale_ref_w, self.cfg.scale_ref_h = winapi.client_rect_size(
+                self.group.target_hwnd)
+            self._toast(f"自适应缩放已开启，基准 {self.cfg.scale_ref_w}×{self.cfg.scale_ref_h}",
+                        theme.COLORS["ok"])
+        elif nxt == "window":
             self._toast("已切换：窗口客户区坐标", theme.COLORS["ok"])
         else:
-            self.cfg.coord_space = "screen"
             self._toast("已切换：屏幕绝对坐标")
         self._update_coord_button()
         self._save_timer.start()
 
     def _update_coord_button(self) -> None:
         if hasattr(self, "btn_coord"):
-            win_mode = self.cfg.coord_space == "window"
-            self.btn_coord.setText("窗口坐标" if win_mode else "屏幕坐标")
+            labels = {"screen": "屏幕坐标", "window": "窗口坐标", "scale": "自适应缩放"}
+            enabled = self.cfg.coord_space != "screen"
+            self.btn_coord.setText(labels.get(self.cfg.coord_space, "屏幕坐标"))
             self.btn_coord.setStyleSheet(
-                f"background:{'var(--status-info-surface)' if win_mode else 'transparent'};"
+                f"background:{'var(--status-info-surface)' if enabled else 'transparent'};"
             )
 
     # ================================================================ 方案

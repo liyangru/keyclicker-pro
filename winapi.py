@@ -984,3 +984,82 @@ def activate_window(hwnd: int) -> bool:
     user32.ShowWindow(wt.HWND(hwnd), 9)
     user32.SetForegroundWindow(wt.HWND(hwnd))
     return True
+
+
+# ================================================================ 虚拟桌面 / 窗口状态
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD),
+                ("Data3", wt.WORD), ("Data4", ctypes.c_byte * 8)]
+
+    def __init__(self, text: str):
+        import uuid
+        u = uuid.UUID(text)
+        self.Data1 = u.time_low
+        self.Data2 = u.time_mid
+        self.Data3 = u.time_hi_version
+        for i, b in enumerate(u.bytes[8:]):
+            self.Data4[i] = ctypes.c_byte(b).value
+
+
+def is_window_on_current_desktop(hwnd: int) -> bool | None:
+    """判断窗口是否在当前虚拟桌面。不支持的系统返回 None。"""
+    try:
+        ole32 = ctypes.WinDLL("ole32")
+        ole32.CoInitialize(None)
+        clsid = GUID("{AA509086-5CA9-4C25-8F95-589D3C07B48A}")
+        iid = GUID("{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}")
+        ole32.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), ctypes.c_void_p,
+                                           wt.DWORD, ctypes.POINTER(GUID),
+                                           ctypes.POINTER(ctypes.c_void_p)]
+        obj = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(ctypes.byref(clsid), None, 1,
+                                    ctypes.byref(iid), ctypes.byref(obj))
+        if hr != 0 or not obj:
+            return None
+        vtable = ctypes.cast(obj.value, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        Fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.HWND,
+                                ctypes.POINTER(wt.BOOL))
+        fn = Fn(vtable[3])
+        result = wt.BOOL()
+        hr2 = fn(obj, wt.HWND(hwnd), ctypes.byref(result))
+        Release = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
+        Release(vtable[2])(obj)
+        if hr2 != 0:
+            return None
+        return bool(result.value)
+    except Exception as exc:
+        return None
+
+
+def window_state(hwnd: int) -> str:
+    if not is_window(hwnd):
+        return "不存在"
+    if is_iconic(hwnd):
+        return "最小化"
+    try:
+        user32.IsZoomed.argtypes = [ctypes.c_void_p]
+        if user32.IsZoomed(wt.HWND(hwnd)):
+            return "最大化"
+    except Exception:
+        pass
+    return "正常"
+
+
+def client_rect_size(hwnd: int) -> tuple[int, int]:
+    _l, _t, r, b = client_rect(hwnd)
+    return max(1, r), max(1, b)
+
+
+def background_client_click_scaled(hwnd: int, cx: int, cy: int, ref_w: int, ref_h: int,
+                                   button: str = "left") -> bool:
+    """按录制时的窗口尺寸比例换算点击位置，窗口缩放后仍能命中同一控件。"""
+    if not is_window(hwnd):
+        return False
+    w, h = client_rect_size(hwnd)
+    if ref_w > 0 and ref_h > 0:
+        cx = int(round(cx * w / ref_w))
+        cy = int(round(cy * h / ref_h))
+    cx = max(0, min(w - 1, cx))
+    cy = max(0, min(h - 1, cy))
+    return background_client_click(hwnd, cx, cy, button)

@@ -74,7 +74,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "5.1"
+APP_VER = "5.2"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -2194,6 +2194,9 @@ class MainWindow(QMainWindow):
         self._log(msg, color)
         if self.runner and self.runner.bg_failures:
             self._log(f"后台消息有 {self.runner.bg_failures} 次未投递成功", theme.COLORS["danger"])
+        if self.runner and self.runner.window_lost:
+            self._log("警告：运行期间目标窗口消失，点击可能全部无效", theme.COLORS["danger"])
+            self._toast("目标窗口已关闭，请重新绑定", theme.COLORS["danger"])
         self._set_status(msg, color)
         self._update_start_state()
 

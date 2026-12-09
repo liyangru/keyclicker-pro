@@ -278,6 +278,10 @@ def is_window(hwnd: int) -> bool:
     return bool(hwnd) and bool(user32.IsWindow(wt.HWND(hwnd)))
 
 
+def is_iconic(hwnd: int) -> bool:
+    return bool(hwnd) and bool(user32.IsIconic(wt.HWND(hwnd)))
+
+
 def _process_exe(pid: int) -> str:
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)

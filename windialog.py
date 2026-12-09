@@ -36,6 +36,7 @@ class WindowDialog(QDialog):
         self._rows: list[dict] = []
         self._build()
         self._apply_style()
+        self.btn_test.setEnabled(False)
         self.refresh()
         self.edit.setFocus()
 
@@ -131,6 +132,10 @@ class WindowDialog(QDialog):
         bottom.addStretch(1)
         self.lbl_sel = QLabel("未选择")
         self.lbl_sel.setObjectName("Hint")
+        self.btn_test = QPushButton("测试点击")
+        self.btn_test.setCursor(Qt.PointingHandCursor)
+        self.btn_test.setToolTip("向选中的窗口发一次后台点击，验证是否响应")
+        self.btn_test.clicked.connect(self._test_click)
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
         ok = QPushButton("确定")
@@ -138,6 +143,7 @@ class WindowDialog(QDialog):
         ok.setMinimumWidth(100)
         ok.clicked.connect(self._accept)
         bottom.addWidget(self.lbl_sel)
+        bottom.addWidget(self.btn_test)
         bottom.addWidget(cancel)
         bottom.addWidget(ok)
         v.addLayout(bottom)
@@ -192,6 +198,7 @@ class WindowDialog(QDialog):
 
     def _selection_changed(self) -> None:
         rows = self.table.selectionModel().selectedRows()
+        self.btn_test.setEnabled(bool(rows))
         if not rows:
             self.lbl_sel.setText("未选择")
             return
@@ -199,6 +206,25 @@ class WindowDialog(QDialog):
         hwnd = int(self.table.item(r, 0).data(Qt.UserRole))
         info = next((x for x in self._rows if x["hwnd"] == hwnd), {})
         self.lbl_sel.setText(f"已选：{info.get('title', '')} [{hwnd}]")
+
+    def _selected_hwnd(self) -> int:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return 0
+        return int(self.table.item(rows[0].row(), 0).data(Qt.UserRole))
+
+    def _test_click(self) -> None:
+        hwnd = self._selected_hwnd()
+        if not hwnd:
+            self.lbl_sel.setText("请先选择一个窗口")
+            return
+        info = winapi.window_info(hwnd)
+        state = "最小化" if winapi.is_iconic(hwnd) else ("隐藏" if not info.get("visible") else "正常")
+        # 用客户区 (10,10) 发一次点击，位置无关紧要，只为验证消息能否投递
+        ok = winapi.background_client_click(hwnd, 10, 10, "left")
+        self.lbl_sel.setText(
+            f"测试已发出 · {state} · {'投递成功' if ok else '投递失败'}"
+            f"（目标程序是否有反应取决于它是否处理该消息）")
 
     def _accept(self) -> None:
         rows = self.table.selectionModel().selectedRows()

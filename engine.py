@@ -351,6 +351,8 @@ class MacroRunner(QThread):
         self._cur_loop = 0
         self._cur_idx = 0
         self.bg_failures = 0
+        self.window_lost = False
+        self._bounds_warned = False
 
     def stop(self) -> None:
         self._stop.set()
@@ -437,6 +439,15 @@ class MacroRunner(QThread):
                 if self._stop.is_set():
                     return False
                 if bg:
+                    if cfg.coord_space == "window" and target and not self._bounds_warned:
+                        cw, ch = winapi.client_rect(target)[2], winapi.client_rect(target)[3]
+                        if x < 0 or y < 0 or x >= cw or y >= ch:
+                            self._bounds_warned = True
+                            self.state.emit(f"坐标 {x},{y} 超出目标窗口客户区 {cw}×{ch}，点击可能无效")
+                    if cfg.target_hwnd and not winapi.is_window(cfg.target_hwnd):
+                        if not self.window_lost:
+                            self.window_lost = True
+                            self.state.emit("目标窗口已关闭！请重新绑定，任务仍在继续投递")
                     if cfg.coord_space == "window" and target:
                         ok_click = winapi.background_client_click(target, x, y, a.button)
                     else:
@@ -649,6 +660,10 @@ class ParallelRunner(QObject):
     @property
     def bg_failures(self) -> int:
         return sum(r.bg_failures for r in self.runners)
+
+    @property
+    def window_lost(self) -> bool:
+        return any(r.window_lost for r in self.runners)
 
 
 def run_once(a: Action, cfg: RunConfig) -> None:

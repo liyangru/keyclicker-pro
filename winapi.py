@@ -382,6 +382,29 @@ def background_client_click(hwnd: int, cx: int, cy: int, button: str = "left") -
     return True
 
 
+def background_client_mouse_down(hwnd: int, cx: int, cy: int,
+                                 button: str = "left") -> bool:
+    """在客户区坐标处投递鼠标按下，不抢前台。用于后台持续射击。"""
+    if not is_window(hwnd):
+        return False
+    lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    md, _, mk = _BG_MSG.get(button, _BG_MSG["left"])
+    user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
+    user32.PostMessageW(wt.HWND(hwnd), md, mk, lp)
+    return True
+
+
+def background_client_mouse_up(hwnd: int, cx: int, cy: int,
+                               button: str = "left") -> bool:
+    """在客户区坐标处投递鼠标抬起，与 background_client_mouse_down 配对。"""
+    if not is_window(hwnd):
+        return False
+    lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    _, mu, _ = _BG_MSG.get(button, _BG_MSG["left"])
+    user32.PostMessageW(wt.HWND(hwnd), mu, 0, lp)
+    return True
+
+
 def background_click(x: int, y: int, button: str = "left", target: int = 0,
                      use_child: bool = True) -> bool:
     hwnd = resolve_target(x, y, target, use_child)

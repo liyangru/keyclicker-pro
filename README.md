@@ -51,6 +51,22 @@ Windows 鼠标键盘宏自动化工具。多方案、多任务组并行、条件
 
 **其他**：全局热键 F6 开始/停止、F7 拾取坐标、F8 急停；浅色/深色主题；系统托盘；运行日志；OCR 预热按钮。
 
+## Roblox 节奏跑位脚本
+
+`scripts/roblox_idle.py` 是独立脚本，不依赖主界面：
+
+```bat
+python scripts/roblox_idle.py                 # Shift 节奏跑位 + Q/E/G 技能
+python scripts/roblox_idle.py --fire          # 额外持续开火，OCR 检测弹药自动按 R
+python scripts/roblox_idle.py --fast          # 自动点击右上角"快速前进"
+python scripts/roblox_idle.py --duration 60   # 跑 60 秒自动停
+python scripts/roblox_idle.py --foreground    # 前台模式（默认后台消息，不抢焦点）
+```
+
+默认行为：全程按住 Shift，按 W→A→W→D→S→W→D→W→A 的节奏切换方向，每 2.5 秒轮换释放 Q、E、G。开火默认关闭；`--fire` 开启后，右下角弹药 OCR 低于 20% 自动换弹，窗口被遮挡或最小化时回退到定时换弹。
+
+脚本会开启 DPI 感知，窗口缩放/不同分辨率下坐标一致。带反作弊的游戏自行承担风险。
+
 ## 运行
 
 ```bat
@@ -74,6 +90,7 @@ Python 3.10+（已在 3.13 验证）。
 | `ocrutil.py` | OCR 延迟加载封装 |
 | `imgutil.py` | 模板图加载与缓存 |
 | `widgets.py` / `theme.py` | 控件与双主题样式 |
+| `scripts/roblox_idle.py` | Roblox Shift 节奏跑位 + 技能挂机脚本 |
 | `installer.iss` | Inno Setup 打包脚本 |
 
 ## 打包

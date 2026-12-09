@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QApplication,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -79,13 +80,14 @@ class Spin(QSpinBox):
 class Segmented(QWidget):
     changed = Signal(str)
 
-    def __init__(self, options: list[tuple[str, str]], current: str = "", parent=None):
+    def __init__(self, options: list[tuple[str, str]], current: str = "",
+                 parent=None, columns: int = 0):
         super().__init__(parent)
-        lay = QHBoxLayout(self)
+        lay = QGridLayout(self) if columns > 0 else QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         self._buttons: dict[str, QPushButton] = {}
-        for key, label in options:
+        for i, (key, label) in enumerate(options):
             btn = QPushButton(label)
             btn.setObjectName("Seg")
             btn.setCheckable(True)
@@ -93,7 +95,10 @@ class Segmented(QWidget):
             btn.setMinimumHeight(34)
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.clicked.connect(lambda _=False, k=key: self.set_value(k))
-            lay.addWidget(btn)
+            if columns > 0:
+                lay.addWidget(btn, i // columns, i % columns)
+            else:
+                lay.addWidget(btn)
             self._buttons[key] = btn
         self._value = current or options[0][0]
         self._sync()
@@ -527,4 +532,82 @@ class RegionPicker(QWidget):
             p.drawRoundedRect(QRectF(tx, ty, tw, 24), 7, 7)
             p.setPen(QColor(233, 236, 244))
             p.drawText(QRectF(tx + 10, ty, tw - 20, 24), Qt.AlignLeft | Qt.AlignVCenter, txt)
+        p.end()
+
+
+class PointPicker(QWidget):
+    """全屏点选坐标：点击即取，右键/Esc 取消。比等 2.5 秒好用。"""
+
+    picked = Signal(int, int)
+    closed = Signal()
+
+    def __init__(self, hint: str = "点击拾取坐标 · 右键 / Esc 取消", parent=None):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setCursor(Qt.CrossCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._hint = hint
+        self._pos = winapi.cursor_pos()
+        rect = QApplication.primaryScreen().virtualGeometry()
+        self.setGeometry(rect)
+        self._origin = (rect.x(), rect.y())
+        self._dpr = self.devicePixelRatioF() or 1.0
+
+    def _local(self, pt) -> tuple[float, float]:
+        return ((pt[0] - self._origin[0]) / self._dpr,
+                (pt[1] - self._origin[1]) / self._dpr)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.activateWindow()
+        self.setFocus(Qt.ActiveWindowFocusReason)
+
+    def closeEvent(self, event):
+        self.closed.emit()
+        super().closeEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            x, y = winapi.cursor_pos()
+            self.picked.emit(x, y)
+            self.close()
+        elif event.button() == Qt.RightButton:
+            self.close()
+
+    def mouseMoveEvent(self, event):
+        self._pos = winapi.cursor_pos()
+        self.update()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.close()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(8, 10, 14, 92))
+        x, y = self._local(self._pos)
+        pen = QPen(QColor(109, 139, 255, 210), 1)
+        p.setPen(pen)
+        p.drawLine(0, int(y), self.width(), int(y))
+        p.drawLine(int(x), 0, int(x), self.height())
+        p.setPen(QPen(QColor(109, 139, 255), 2))
+        p.setBrush(QColor(109, 139, 255, 40))
+        p.drawEllipse(QRectF(x - 11, y - 11, 22, 22))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(x - 4, y - 4, 8, 8))
+
+        txt = f"{self._pos[0]}, {self._pos[1]}   {self._hint}"
+        f = QFont()
+        f.setPointSize(10)
+        p.setFont(f)
+        tw = p.fontMetrics().horizontalAdvance(txt) + 24
+        th = 30
+        tx = min(max(10, x + 22), self.width() - tw - 10)
+        ty = min(max(10, y + 22), self.height() - th - 10)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(22, 25, 34, 242))
+        p.drawRoundedRect(QRectF(tx, ty, tw, th), 8, 8)
+        p.setPen(QColor(233, 236, 244))
+        p.drawText(QRectF(tx + 12, ty, tw - 24, th), Qt.AlignLeft | Qt.AlignVCenter, txt)
         p.end()

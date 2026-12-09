@@ -61,6 +61,7 @@ from widgets import (
     Card,
     Divider,
     DynamicStack,
+    PointPicker,
     RegionPicker,
     Segmented,
     Spin,
@@ -236,7 +237,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(build_app_icon())
         avail = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1240, avail.width() - 40), min(820, avail.height() - 56))
-        self.setMinimumSize(1040, 640)
+        self.setMinimumSize(960, 600)
 
         self.groups: list[TaskGroup] = []
         self.gi = 0
@@ -440,7 +441,8 @@ class MainWindow(QMainWindow):
 
         self.seg_mode = Segmented(
             [("simple", "简单模式"), ("macro", "宏模式"), ("game", "游戏模式")], self.mode)
-        self.seg_mode.setFixedWidth(300)
+        self.seg_mode.setMinimumWidth(210)
+        self.seg_mode.setMaximumWidth(320)
         self.seg_mode.changed.connect(self._switch_mode)
         lay.addWidget(self.seg_mode)
         lay.addSpacing(8)
@@ -546,7 +548,9 @@ class MainWindow(QMainWindow):
 
     def _build_left(self) -> QWidget:
         card = Card()
-        card.setFixedWidth(352)
+        card.setMinimumWidth(272)
+        card.setMaximumWidth(352)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(13, 11, 13, 13)
         lay.setSpacing(8)
@@ -648,6 +652,7 @@ class MainWindow(QMainWindow):
         insp_scroll.setFrameShape(QFrame.NoFrame)
         insp_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         insp_scroll.setWidget(inspector)
+        self.insp_scroll = insp_scroll
         col.addWidget(insp_scroll, 3)
         col.addWidget(self._build_log(), 1)
         return col
@@ -667,6 +672,11 @@ class MainWindow(QMainWindow):
         head.addWidget(self.lbl_type)
         head.addWidget(self.lbl_step)
         head.addStretch(1)
+        self.btn_cond_jump = QPushButton("条件")
+        self.btn_cond_jump.setObjectName("Mini")
+        self.btn_cond_jump.setCursor(Qt.PointingHandCursor)
+        self.btn_cond_jump.setToolTip("跳到条件设置")
+        self.btn_cond_jump.clicked.connect(self._jump_to_condition)
         self.btn_test = QPushButton("试一次")
         self.btn_test.setObjectName("Mini")
         self.btn_test.setCursor(Qt.PointingHandCursor)
@@ -675,11 +685,13 @@ class MainWindow(QMainWindow):
         self.btn_del.setObjectName("Mini")
         self.btn_del.setCursor(Qt.PointingHandCursor)
         self.btn_del.clicked.connect(self._delete_current)
+        head.addWidget(self.btn_cond_jump)
         head.addWidget(self.btn_test)
         head.addWidget(self.btn_del)
         lay.addLayout(head)
 
         self.pages = DynamicStack()
+        self.pages.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.pages.addWidget(self._page_click())
         self.pages.addWidget(self._page_key())
         self.pages.addWidget(self._page_text())
@@ -723,6 +735,7 @@ class MainWindow(QMainWindow):
     def _build_condition_panel(self) -> QWidget:
         """条件面板：按「检测方式 → 内容 → 区域 → 命中后」四步纵向排列。"""
         box = Card()
+        self.cond_box = box
         lay = QVBoxLayout(box)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(8)
@@ -734,6 +747,7 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         self.lbl_cond_result = QLabel("尚未测试")
         self.lbl_cond_result.setObjectName("Hint")
+        self.lbl_cond_result.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.btn_cond_test = QPushButton("测试条件")
         self.btn_cond_test.setObjectName("Mini")
         self.btn_cond_test.setCursor(Qt.PointingHandCursor)
@@ -761,7 +775,7 @@ class MainWindow(QMainWindow):
         self.cb_cond = Segmented([
             ("none", "无条件"), ("color", "找色"), ("image", "找图"),
             ("ocr", "找字"), ("window", "窗口"), ("wstate", "状态"),
-        ], "none")
+        ], "none", columns=3)
         tips = [
             "直接执行，不判断",
             "最快。在区域内找指定颜色，适合固定图标/血条/按钮",
@@ -807,7 +821,8 @@ class MainWindow(QMainWindow):
         self.sw_color.setToolTip("点击直接选颜色")
         self.sw_color.mousePressEvent = lambda e: self._pick_swatch(self.sw_color)
         self.cd_tol = Spin(0, 120)
-        self.cd_tol.setFixedWidth(90)
+        self.cd_tol.setMinimumWidth(64)
+        self.cd_tol.setMaximumWidth(110)
         self.cd_tol.setToolTip("0 最严格；颜色受光照/抗锯齿影响时调大")
         row.addWidget(b2)
         row.addWidget(self.sw_color)
@@ -840,7 +855,8 @@ class MainWindow(QMainWindow):
         l2.addLayout(r21)
         r22 = QHBoxLayout()
         self.cd_thresh = Spin(50, 99, " %")
-        self.cd_thresh.setFixedWidth(110)
+        self.cd_thresh.setMinimumWidth(74)
+        self.cd_thresh.setMaximumWidth(120)
         self.cd_thresh.setToolTip("相似度阈值，越高越严格")
         r22.addWidget(make_field("匹配阈值", self.cd_thresh, "固定图标建议 80~90%"))
         r22.addStretch(1)
@@ -861,7 +877,8 @@ class MainWindow(QMainWindow):
         self.cd_match = QComboBox()
         for label, key in (("包含", "contains"), ("等于", "exact"), ("正则", "regex")):
             self.cd_match.addItem(label, key)
-        self.cd_match.setFixedWidth(74)
+        self.cd_match.setMinimumWidth(64)
+        self.cd_match.setMaximumWidth(86)
         self.cd_match.setMinimumHeight(32)
         r31.addWidget(make_field("目标文字", self.cd_text), 1)
         r31.addWidget(make_field("匹配", self.cd_match))
@@ -869,7 +886,8 @@ class MainWindow(QMainWindow):
         r32 = QHBoxLayout()
         self.cd_ocr_conf = Spin(30, 99, " %")
         self.cd_ocr_conf.setValue(60)
-        self.cd_ocr_conf.setFixedWidth(110)
+        self.cd_ocr_conf.setMinimumWidth(74)
+        self.cd_ocr_conf.setMaximumWidth(120)
         b_warm = QPushButton("预热 OCR")
         b_warm.setObjectName("Mini")
         b_warm.setCursor(Qt.PointingHandCursor)
@@ -907,6 +925,10 @@ class MainWindow(QMainWindow):
         l5.addWidget(make_field("状态包含", self.cd_state))
         self.cond_stack.addWidget(w5)
 
+        self.cond_stack.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        for i in range(self.cond_stack.count()):
+            self.cond_stack.widget(i).setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+
         # 判定区域：颜色 / 图片 / 文字共用
         area = QHBoxLayout()
         area.setSpacing(8)
@@ -922,6 +944,7 @@ class MainWindow(QMainWindow):
         self.btn_cond_area_full.clicked.connect(self._clear_condition_area)
         self.lbl_cond_area = QLabel("全屏")
         self.lbl_cond_area.setObjectName("Badge")
+        self.lbl_cond_area.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         area.addWidget(al)
         area.addWidget(self.btn_cond_area)
         area.addWidget(self.btn_cond_area_full)
@@ -930,28 +953,40 @@ class MainWindow(QMainWindow):
 
         # 命中点与失败处理
         self.cond_fail = Segmented([("skip", "跳过"), ("stop", "停止")], "skip")
-        self.cond_fail.setFixedWidth(140)
+        self.cond_fail.setMinimumWidth(112)
+        self.cond_fail.setMaximumWidth(160)
         self.tg_hit = ToggleSwitch(False)
         self.tg_hit.setToolTip("找色/找图/OCR 命中后，动作点击命中位置而不是固定坐标")
         self.hit_dx = Spin(-500, 500)
-        self.hit_dx.setFixedWidth(76)
+        self.hit_dx.setMinimumWidth(56)
+        self.hit_dx.setMaximumWidth(88)
         self.hit_dx.setToolTip("命中点 X 偏移")
         self.hit_dy = Spin(-500, 500)
-        self.hit_dy.setFixedWidth(76)
+        self.hit_dy.setMinimumWidth(56)
+        self.hit_dy.setMaximumWidth(88)
         self.hit_dy.setToolTip("命中点 Y 偏移")
-        bottom = QHBoxLayout()
-        bottom.setSpacing(8)
+        bottom1 = QHBoxLayout()
+        bottom1.setSpacing(8)
         bl = QLabel("③ 命中之后")
         bl.setObjectName("FieldLabel")
-        bottom.addWidget(bl)
-        bottom.addWidget(QLabel("点命中处"))
-        bottom.addWidget(self.tg_hit)
-        bottom.addWidget(self.hit_dx)
-        bottom.addWidget(self.hit_dy)
-        bottom.addStretch(1)
-        bottom.addWidget(QLabel("不满足时"))
-        bottom.addWidget(self.cond_fail)
-        lay.addLayout(bottom)
+        bottom1.addWidget(bl)
+        bottom1.addWidget(QLabel("点命中处"))
+        bottom1.addWidget(self.tg_hit)
+        bottom1.addWidget(self.hit_dx)
+        bottom1.addWidget(self.hit_dy)
+        bottom1.addStretch(1)
+        lay.addLayout(bottom1)
+
+        bottom2 = QHBoxLayout()
+        bottom2.setSpacing(8)
+        fail_lab = QLabel("不满足时")
+        fail_lab.setObjectName("FieldLabel")
+        bottom2.addWidget(fail_lab)
+        bottom2.addWidget(self.cond_fail)
+        fail_hint = QLabel("跳过 = 继续下一步；停止 = 结束整条任务")
+        fail_hint.setObjectName("Hint")
+        bottom2.addWidget(fail_hint, 1)
+        lay.addLayout(bottom2)
 
         self.cb_cond.changed.connect(self._on_cond_kind)
         for w in (self.cd_tol, self.cd_thresh, self.cd_ocr_conf):
@@ -999,10 +1034,10 @@ class MainWindow(QMainWindow):
         coord.addWidget(self.c_y, 1)
         coord_box = QWidget()
         coord_box.setLayout(coord)
-        btn_pick = QPushButton("拾取")
+        btn_pick = QPushButton("点屏拾取")
         btn_pick.setMinimumHeight(34)
         btn_pick.setCursor(Qt.PointingHandCursor)
-        btn_pick.setToolTip("2.5 秒后取当前鼠标位置（也可按 F7）")
+        btn_pick.setToolTip("打开全屏点选，点一下立即取坐标（也可按 F7）")
         btn_pick.clicked.connect(lambda: self._pick_delayed(self._set_click_xy))
         coord.addWidget(btn_pick)
         row1.addWidget(make_field("点击坐标  X / Y", coord_box), 1)
@@ -1128,9 +1163,10 @@ class MainWindow(QMainWindow):
         coord.addWidget(self.m_y, 1)
         coord_box = QWidget()
         coord_box.setLayout(coord)
-        btn_pick = QPushButton("拾取")
+        btn_pick = QPushButton("点屏拾取")
         btn_pick.setMinimumHeight(34)
         btn_pick.setCursor(Qt.PointingHandCursor)
+        btn_pick.setToolTip("打开全屏点选，点一下立即取坐标（也可按 F7）")
         btn_pick.clicked.connect(lambda: self._pick_delayed(self._set_move_xy))
         coord.addWidget(btn_pick)
         row.addWidget(make_field("移动到  X / Y", coord_box), 3)
@@ -1185,9 +1221,10 @@ class MainWindow(QMainWindow):
         c1.addWidget(self.g_y, 1)
         b1 = QWidget()
         b1.setLayout(c1)
-        p1 = QPushButton("拾取")
+        p1 = QPushButton("点屏拾取")
         p1.setMinimumHeight(34)
         p1.setCursor(Qt.PointingHandCursor)
+        p1.setToolTip("点一下屏幕取起点坐标")
         p1.clicked.connect(lambda: self._pick_delayed(self._set_drag_start))
         c1.addWidget(p1)
         row1.addWidget(make_field("起点  X / Y", b1), 1)
@@ -1201,9 +1238,10 @@ class MainWindow(QMainWindow):
         c2.addWidget(self.g_y2, 1)
         b2 = QWidget()
         b2.setLayout(c2)
-        p2 = QPushButton("拾取")
+        p2 = QPushButton("点屏拾取")
         p2.setMinimumHeight(34)
         p2.setCursor(Qt.PointingHandCursor)
+        p2.setToolTip("点一下屏幕取终点坐标")
         p2.clicked.connect(lambda: self._pick_delayed(self._set_drag_end))
         c2.addWidget(p2)
         row1.addWidget(make_field("终点  X / Y", b2), 1)
@@ -1504,8 +1542,15 @@ class MainWindow(QMainWindow):
     def _set_editor_enabled(self, on: bool) -> None:
         for w in (self.btn_test, self.btn_del, self.ed_after, self.ed_note, self.tg_enabled,
                   self.cb_cond, self.cond_stack, self.cond_fail, self.btn_cond_test,
-                  self.btn_cond_clear, self.btn_cond_area, self.btn_cond_area_full):
+                  self.btn_cond_clear, self.btn_cond_area, self.btn_cond_area_full,
+                  self.btn_cond_jump):
             w.setEnabled(on)
+
+    def _jump_to_condition(self) -> None:
+        box = getattr(self, "cond_box", None)
+        scroll = getattr(self, "insp_scroll", None)
+        if box is not None and scroll is not None:
+            scroll.ensureWidgetVisible(box, 0, 12)
 
     def _load_action(self, a: Action) -> None:
         self._syncing = True
@@ -1662,7 +1707,9 @@ class MainWindow(QMainWindow):
         return "全屏"
 
     def _update_area_labels(self, a: Action) -> None:
-        self.lbl_cond_area.setText(self._cond_area_text(a))
+        text = self._cond_area_text(a)
+        self.lbl_cond_area.setText(text)
+        self.lbl_cond_area.setToolTip(text)
 
     def _update_cond_summary(self, a: Action) -> None:
         """把条件翻译成一句人话，避免用户猜字段含义。"""
@@ -1746,6 +1793,7 @@ class MainWindow(QMainWindow):
             text = f"不成立：{detail or '未命中'}"
             color = theme.COLORS["danger"]
         self.lbl_cond_result.setText(text)
+        self.lbl_cond_result.setToolTip(text)
         self.lbl_cond_result.setStyleSheet(f"color:{color};")
         self._log(f"条件测试：{text}", color)
 
@@ -2049,17 +2097,33 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 坐标拾取
     def _pick_delayed(self, setter) -> None:
-        self._set_status("2.5 秒后拾取鼠标位置…", theme.COLORS["warn"])
+        """全屏点选：点一下立刻取坐标，不用等 2.5 秒。"""
+        if self.picker is not None:
+            self.picker.close()
+            self.picker = None
+            return
+        picker = PointPicker()
+        self.picker = picker
 
-        def do():
-            x, y = winapi.cursor_pos()
-            mode = "窗口" if self.cfg.coord_space == "window" else "屏幕"
-            if self.cfg.coord_space == "window" and self.group and self.group.target_hwnd:
+        def done(x: int, y: int) -> None:
+            mode = "屏幕"
+            if self.cfg.coord_space in ("window", "scale") and self.group and self.group.target_hwnd:
                 x, y = winapi.screen_to_client(self.group.target_hwnd, x, y)
+                mode = "窗口"
+                if (self.cfg.coord_space == "scale"
+                        and self.cfg.scale_ref_w and self.cfg.scale_ref_h):
+                    cw, ch = winapi.client_rect_size(self.group.target_hwnd)
+                    x = int(round(x * self.cfg.scale_ref_w / max(1, cw)))
+                    y = int(round(y * self.cfg.scale_ref_h / max(1, ch)))
+                    mode = "自适应"
             setter(x, y)
             self._set_status(f"已拾取 {mode}坐标 {x}, {y}", theme.COLORS["ok"])
+            self._toast(f"已拾取 {x}, {y}")
+            self.picker = None
 
-        QTimer.singleShot(2500, do)
+        picker.picked.connect(done)
+        picker.closed.connect(lambda: setattr(self, "picker", None))
+        picker.show()
 
     def _set_click_xy(self, x, y):
         self.c_x.setValue(x)
@@ -2665,7 +2729,7 @@ class MainWindow(QMainWindow):
         box.addWidget(self.sp_y, 1)
         bw = QWidget()
         bw.setLayout(box)
-        btn = QPushButton("拾取")
+        btn = QPushButton("点屏拾取")
         btn.setMinimumHeight(34)
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(lambda: self._pick_delayed(
@@ -3368,6 +3432,9 @@ class MainWindow(QMainWindow):
             self._refresh_profile_combo()
 
     def closeEvent(self, event):
+        if self.picker is not None:
+            self.picker.close()
+            self.picker = None
         if self.cfg.close_to_tray and self.tray is not None and not self._really_quit:
             if self.game_engine:
                 self._game_stop()

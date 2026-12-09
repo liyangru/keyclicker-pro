@@ -246,6 +246,7 @@ class RunConfig:
     background: bool = False
     target_hwnd: int = 0
     use_child: bool = True
+    coord_space: str = "screen"      # screen=屏幕坐标 / window=窗口客户区坐标（窗口移动/隐藏也能用）
     follow_cursor: bool = False
     jitter: bool = False
     jitter_pct: int = 15
@@ -258,11 +259,20 @@ class RunConfig:
 
 # ================================================================ 条件判断
 
+def _cond_coords(a: Action, cfg: RunConfig) -> tuple[int, int, int, int]:
+    x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+    if cfg.coord_space == "window" and cfg.target_hwnd:
+        tx1, ty1 = winapi.client_to_screen(cfg.target_hwnd, x1, y1)
+        tx2, ty2 = winapi.client_to_screen(cfg.target_hwnd, x2, y2)
+        return tx1, ty1, tx2, ty2
+    return x1, y1, x2, y2
+
+
 def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
     if a.cond == "none":
         return True, ""
     if a.cond == "color":
-        x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+        x1, y1, x2, y2 = _cond_coords(a, cfg)
         if x2 <= x1 and y2 <= y1:
             ok = winapi.color_match(x1, y1, a.cond_color, a.cond_tol)
             return ok, f"{x1},{y1} 处不是 {a.cond_color}（容差 {a.cond_tol}）"
@@ -275,7 +285,7 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
         tpl = imgutil.load_template(a.cond_image)
         if tpl is None:
             return False, f"模板图读取失败：{a.cond_image}"
-        x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+        x1, y1, x2, y2 = _cond_coords(a, cfg)
         if x2 <= x1 or y2 <= y1:
             vx, vy, vw, vh = winapi.virtual_screen()
             x1, y1, x2, y2 = vx, vy, vx + vw - 1, vy + vh - 1
@@ -288,7 +298,7 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
         import ocrutil
         if not a.cond_text.strip():
             return False, "还没填要找的文字"
-        x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+        x1, y1, x2, y2 = _cond_coords(a, cfg)
         if x2 <= x1 or y2 <= y1:
             vx, vy, vw, vh = winapi.virtual_screen()
             x1, y1, x2, y2 = vx, vy, vx + vw - 1, vy + vh - 1
@@ -427,7 +437,11 @@ class MacroRunner(QThread):
                 if self._stop.is_set():
                     return False
                 if bg:
-                    if not winapi.background_click(x, y, a.button, target, cfg.use_child):
+                    if cfg.coord_space == "window" and target:
+                        ok_click = winapi.background_client_click(target, x, y, a.button)
+                    else:
+                        ok_click = winapi.background_click(x, y, a.button, target, cfg.use_child)
+                    if not ok_click:
                         self.bg_failures += 1
                 else:
                     winapi.foreground_click(x, y, a.button, a.hold_ms)
@@ -494,7 +508,11 @@ class MacroRunner(QThread):
         elif a.kind == "wheel":
             x, y = self._point(a)
             if bg:
-                if not winapi.background_wheel(x, y, a.wheel_amount, a.wheel_dir, target, cfg.use_child):
+                if cfg.coord_space == "window" and target:
+                    ok_wheel = winapi.background_client_wheel(target, x, y, a.wheel_amount, a.wheel_dir)
+                else:
+                    ok_wheel = winapi.background_wheel(x, y, a.wheel_amount, a.wheel_dir, target, cfg.use_child)
+                if not ok_wheel:
                     self.bg_failures += 1
             else:
                 winapi.foreground_wheel(x, y, a.wheel_amount, a.wheel_dir)

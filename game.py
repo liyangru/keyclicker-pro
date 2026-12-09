@@ -51,8 +51,10 @@ class GameConfig:
     recoil_random: bool = False
     recoil_curve: list = field(default_factory=list)  # [(比例0~1, 倍率)]
     recoil_ramp_ms: int = 0             # 曲线总时长，0=固定倍率
-    map_x1: str = ""
+    map_x1: str = ""             # 键盘组合，如 ctrl+r
     map_x2: str = ""
+    macro_x1: list = field(default_factory=list)   # 侧键1 绑定的宏动作
+    macro_x2: list = field(default_factory=list)   # 侧键2 绑定的宏动作
     rapid_hotkey: str = "F9"            # 键盘热键（由 HotkeyWorker 注册）
     rapid_trigger_mouse: str = ""       # 鼠标键切换连发: left/middle/x1/x2
     target_hwnd: int = 0
@@ -94,6 +96,7 @@ class GameEngine(threading.Thread):
         self._worker = None
         self._lock = threading.Lock()
         self._last_toggle = 0.0
+        self._macro_threads: list[threading.Thread] = []
         self.error = ""
 
     # ------------------------------------------------------------ 生命周期
@@ -173,9 +176,17 @@ class GameEngine(threading.Thread):
                             return 1
                         # 侧键映射
                         combo = cfg.map_x1 if btn == "x1" else (cfg.map_x2 if btn == "x2" else "")
-                        if combo and self._in_scope(cfg) and btn != cfg.rapid_trigger_mouse:
-                            winapi.foreground_key(combo, 20)
-                            return 1
+                        macro = cfg.macro_x1 if btn == "x1" else (cfg.macro_x2 if btn == "x2" else [])
+                        if self._in_scope(cfg) and btn != cfg.rapid_trigger_mouse:
+                            if combo:
+                                winapi.foreground_key(combo, 20)
+                                return 1
+                            if macro:
+                                th = threading.Thread(
+                                    target=self._run_macro, args=(macro,), daemon=True)
+                                self._macro_threads.append(th)
+                                th.start()
+                                return 1
                         hold = cfg.rapid_hold_button
                         trigger = hold if hold else cfg.rapid_button
                         if btn == trigger and self._in_scope(cfg) and not self._held:
@@ -197,6 +208,31 @@ class GameEngine(threading.Thread):
         return user32.CallNextHookEx(self._kbd_hook, n_code, w_param, l_param)
 
     # ------------------------------------------------------------ 连发/压枪
+    def _run_macro(self, actions: list) -> None:
+        """侧键触发的宏：直接执行动作字典序列。"""
+        for a in actions:
+            if not self._alive:
+                break
+            try:
+                kind = a.get("kind", "click")
+                if kind == "click":
+                    winapi.mouse_click_at(
+                        int(a.get("x", 0)), int(a.get("y", 0)),
+                        a.get("button", "left"), int(a.get("hold_ms", 20)))
+                elif kind == "key":
+                    for combo in [c.strip() for c in str(a.get("keys", "")).split(",") if c.strip()]:
+                        winapi.foreground_key(combo, int(a.get("key_hold_ms", 30)))
+                elif kind == "text":
+                    winapi.foreground_text(str(a.get("text", "")), int(a.get("text_interval_ms", 15)))
+                elif kind == "delay":
+                    time.sleep(max(0, int(a.get("wait_ms", 0))) / 1000.0)
+                elif kind == "wheel":
+                    winapi.foreground_wheel(int(a.get("x", 0)), int(a.get("y", 0)),
+                                            int(a.get("wheel_amount", 3)),
+                                            a.get("wheel_dir", "down"))
+            except Exception:
+                continue
+
     def _release(self) -> None:
         with self._lock:
             self._held = False

@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 import game as gamemod
 import theme
 import winapi
+from windialog import WindowDialog
 from engine import (
     BUTTON_LABELS,
     COND_KINDS,
@@ -73,7 +74,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "5.0"
+APP_VER = "5.1"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -154,6 +155,9 @@ class SettingsDialog(QDialog):
         self.s_offset.setValue(cfg.offset_px)
         self.s_offset.setFixedWidth(84)
         self.tg_child = ToggleSwitch(cfg.use_child)
+        self.seg_coord = Segmented(
+            [("screen", "屏幕坐标"), ("window", "窗口坐标")], cfg.coord_space)
+        self.seg_coord.setFixedWidth(180)
         self.tg_tray = ToggleSwitch(cfg.close_to_tray)
 
         def opt(widget: ToggleSwitch, text: str, tip: str = "") -> QWidget:
@@ -185,8 +189,8 @@ class SettingsDialog(QDialog):
 
         row2 = QHBoxLayout()
         row2.setSpacing(18)
-        row2.addWidget(opt(self.tg_child, "后台发给子控件",
-                           "关闭后只发给顶层窗口。部分程序只认子控件，部分只认顶层，两种都试一下"))
+        row2.addWidget(opt(self.tg_child, "发给子控件", "部分程序只认子控件，部分只认顶层，两种都试一下"))
+        row2.addWidget(make_field("坐标基准", self.seg_coord))
         row2.addWidget(opt(self.tg_tray, "关闭到托盘", "关闭窗口时隐藏到托盘，热键继续生效"))
         row2.addStretch(1)
         lay.addLayout(row2)
@@ -214,6 +218,7 @@ class SettingsDialog(QDialog):
         c.jitter_pct = max(0, self.s_jitter_pct.value())
         c.offset_px = max(0, self.s_offset.value())
         c.use_child = self.tg_child.isChecked()
+        c.coord_space = self.seg_coord.value()
         c.close_to_tray = self.tg_tray.isChecked()
         self.accept()
 
@@ -507,7 +512,13 @@ class MainWindow(QMainWindow):
         self.btn_pick_win.setObjectName("Mini")
         self.btn_pick_win.setCursor(Qt.PointingHandCursor)
         self.btn_pick_win.clicked.connect(self._start_pick_window)
+        self.btn_coord = QPushButton("屏幕坐标")
+        self.btn_coord.setObjectName("Mini")
+        self.btn_coord.setCursor(Qt.PointingHandCursor)
+        self.btn_coord.setToolTip("切换坐标基准：屏幕绝对 / 窗口客户区（窗口移动、遮挡、屏幕外都能点）")
+        self.btn_coord.clicked.connect(self._toggle_coord_space)
         tc.addLayout(win_box, 1)
+        tc.addWidget(self.btn_coord)
         tc.addWidget(self.btn_pick_win)
         lay.addWidget(self.target_card, 1)
 
@@ -1866,8 +1877,11 @@ class MainWindow(QMainWindow):
 
         def do():
             x, y = winapi.cursor_pos()
+            mode = "窗口" if self.cfg.coord_space == "window" else "屏幕"
+            if self.cfg.coord_space == "window" and self.group and self.group.target_hwnd:
+                x, y = winapi.screen_to_client(self.group.target_hwnd, x, y)
             setter(x, y)
-            self._set_status(f"已拾取 {x}, {y}", theme.COLORS["ok"])
+            self._set_status(f"已拾取 {mode}坐标 {x}, {y}", theme.COLORS["ok"])
 
         QTimer.singleShot(2500, do)
 
@@ -1912,47 +1926,34 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 目标窗口
     def _start_pick_window(self) -> None:
-        self.hide()
-        QTimer.singleShot(180, self._show_picker)
-
-    def _show_picker(self) -> None:
-        self.picker = WindowPicker()
-        self.picker.picked.connect(self._on_window_picked)
-        self.picker.closed.connect(self._on_picker_closed)
-        self.picker.show()
+        """打开窗口列表选择对话框（无需把窗口切到前台）。"""
+        current = 0
+        if getattr(self, "_game_pick", False):
+            current = self.game_cfg.target_hwnd if self.game_cfg else 0
+        elif self.group:
+            current = self.group.target_hwnd
+        dlg = WindowDialog(current, self)
+        dlg.picked.connect(self._on_window_picked)
+        dlg.exec()
 
     def _on_window_picked(self, hwnd: int) -> None:
+        info = winapi.window_info(hwnd)
+        title = info.get("title", "")
         if getattr(self, "_game_pick", False):
             self._game_pick = False
             if self.game_cfg:
                 self.game_cfg.target_hwnd = hwnd
                 self.cfg.game = self.game_cfg.__dict__.copy()
             self._game_update_scope()
-            self.show()
-            self.raise_()
-            self.activateWindow()
-            info = winapi.window_info(hwnd)
-            self._log(f"游戏宏限定窗口：{info.get('title', '')}", theme.COLORS["accent"])
-            self._save_timer.start()
-            return
-        if 0 <= self.gi < len(self.groups):
-            self.groups[self.gi].target_hwnd = hwnd
-        self._update_target_card()
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        info = winapi.window_info(hwnd)
-        self._log(f"「{self.groups[self.gi].name}」绑定窗口：{info.get('title', '')}",
-                  theme.COLORS["accent"])
+            self._log(f"游戏宏限定窗口：{title}", theme.COLORS["accent"])
+            self._toast(f"已绑定：{title[:24]}")
+        else:
+            if 0 <= self.gi < len(self.groups):
+                self.groups[self.gi].target_hwnd = hwnd
+            self._update_target_card()
+            self._log(f"「{self.groups[self.gi].name}」绑定窗口：{title}", theme.COLORS["accent"])
+            self._toast(f"已绑定：{title[:24]}")
         self._save_timer.start()
-
-    def _on_picker_closed(self) -> None:
-        if self.picker is not None:
-            self.picker.deleteLater()
-            self.picker = None
-        self.show()
-        self.raise_()
-        self.activateWindow()
 
     def _update_target_card(self) -> None:
         g = self.group
@@ -1975,6 +1976,27 @@ class MainWindow(QMainWindow):
     def _on_bg_toggled(self, on: bool) -> None:
         self.cfg.background = on
         self._save_timer.start()
+
+    def _toggle_coord_space(self) -> None:
+        if self.cfg.coord_space == "screen":
+            if not self.group or not self.group.target_hwnd:
+                self._toast("先在宏模式给当前任务组绑定窗口", theme.COLORS["warn"])
+                return
+            self.cfg.coord_space = "window"
+            self._toast("已切换：窗口客户区坐标", theme.COLORS["ok"])
+        else:
+            self.cfg.coord_space = "screen"
+            self._toast("已切换：屏幕绝对坐标")
+        self._update_coord_button()
+        self._save_timer.start()
+
+    def _update_coord_button(self) -> None:
+        if hasattr(self, "btn_coord"):
+            win_mode = self.cfg.coord_space == "window"
+            self.btn_coord.setText("窗口坐标" if win_mode else "屏幕坐标")
+            self.btn_coord.setStyleSheet(
+                f"background:{'var(--status-info-surface)' if win_mode else 'transparent'};"
+            )
 
     # ================================================================ 方案
     def _refresh_profile_combo(self) -> None:
@@ -2722,19 +2744,59 @@ class MainWindow(QMainWindow):
 
         lay.addWidget(Divider())
 
+        side_head = QHBoxLayout()
+        sl = QLabel("侧键映射")
+        sl.setObjectName("FieldLabel")
+        side_head.addWidget(sl)
+        side_head.addStretch(1)
+        lay.addLayout(side_head)
+
         r4 = QHBoxLayout()
         r4.setSpacing(10)
         self.gm_x1 = QLineEdit()
-        self.gm_x1.setPlaceholderText("例如 ctrl、shift、space，留空不映射")
+        self.gm_x1.setPlaceholderText("按键组合，如 ctrl+r；或录制一段宏")
         self.gm_x1.setMinimumHeight(34)
         self.gm_x1.textEdited.connect(lambda _: self._game_sync())
+        self.gm_macro_btn1 = QPushButton("录制宏")
+        self.gm_macro_btn1.setObjectName("Mini")
+        self.gm_macro_btn1.setMinimumHeight(34)
+        self.gm_macro_btn1.setCursor(Qt.PointingHandCursor)
+        self.gm_macro_btn1.clicked.connect(lambda: self._game_record_macro("x1"))
+        self.gm_macro1_lbl = QLabel("无宏")
+        self.gm_macro1_lbl.setObjectName("Hint")
+        box1 = QWidget()
+        h1 = QHBoxLayout(box1)
+        h1.setContentsMargins(0, 0, 0, 0)
+        h1.setSpacing(6)
+        h1.addWidget(self.gm_x1, 1)
+        h1.addWidget(self.gm_macro_btn1)
+        r4.addWidget(make_field("侧键 1", box1), 1)
+
         self.gm_x2 = QLineEdit()
-        self.gm_x2.setPlaceholderText("例如 e、f、alt")
+        self.gm_x2.setPlaceholderText("按键组合，如 e、f、alt")
         self.gm_x2.setMinimumHeight(34)
         self.gm_x2.textEdited.connect(lambda _: self._game_sync())
-        r4.addWidget(make_field("侧键 1 映射", self.gm_x1), 1)
-        r4.addWidget(make_field("侧键 2 映射", self.gm_x2), 1)
+        self.gm_macro_btn2 = QPushButton("录制宏")
+        self.gm_macro_btn2.setObjectName("Mini")
+        self.gm_macro_btn2.setMinimumHeight(34)
+        self.gm_macro_btn2.setCursor(Qt.PointingHandCursor)
+        self.gm_macro_btn2.clicked.connect(lambda: self._game_record_macro("x2"))
+        self.gm_macro2_lbl = QLabel("无宏")
+        self.gm_macro2_lbl.setObjectName("Hint")
+        box2 = QWidget()
+        h2 = QHBoxLayout(box2)
+        h2.setContentsMargins(0, 0, 0, 0)
+        h2.setSpacing(6)
+        h2.addWidget(self.gm_x2, 1)
+        h2.addWidget(self.gm_macro_btn2)
+        r4.addWidget(make_field("侧键 2", box2), 1)
         lay.addLayout(r4)
+
+        ml = QHBoxLayout()
+        ml.setSpacing(10)
+        ml.addWidget(self.gm_macro1_lbl, 1)
+        ml.addWidget(self.gm_macro2_lbl, 1)
+        lay.addLayout(ml)
 
         r5 = QHBoxLayout()
         r5.setSpacing(10)
@@ -2785,6 +2847,8 @@ class MainWindow(QMainWindow):
         self.gm_rand.setChecked(g.recoil_random)
         self.gm_x1.setText(g.map_x1)
         self.gm_x2.setText(g.map_x2)
+        self.gm_macro1_lbl.setText(self._macro_summary(g.macro_x1))
+        self.gm_macro2_lbl.setText(self._macro_summary(g.macro_x2))
         self.gm_hk_edit.setText(g.rapid_hotkey)
         self.gm_mouse_trigger.set_value(g.rapid_trigger_mouse, emit=False)
         self._game_update_scope()
@@ -2807,12 +2871,73 @@ class MainWindow(QMainWindow):
             recoil_ramp_ms=max(0, self.gm_ramp.value()),
             map_x1=self.gm_x1.text().strip(),
             map_x2=self.gm_x2.text().strip(),
+            macro_x1=list(self.game_cfg.macro_x1) if self.game_cfg else [],
+            macro_x2=list(self.game_cfg.macro_x2) if self.game_cfg else [],
             rapid_hotkey=self.gm_hk_edit.text().strip() or "F9",
             rapid_trigger_mouse=self.gm_mouse_trigger.value(),
             target_hwnd=self.game_cfg.target_hwnd if self.game_cfg else 0,
         )
         self.cfg.game = self.game_cfg.__dict__.copy()
         self._save_timer.start()
+
+    def _macro_summary(self, actions: list) -> str:
+        if not actions:
+            return "无宏 · 点「录制宏」可绑定一段操作"
+        names = {"click": "点击", "key": "按键", "text": "文本", "delay": "等待",
+                 "wheel": "滚轮", "drag": "拖拽"}
+        parts = [names.get(a.get("kind"), "动作") for a in actions[:6]]
+        return f"宏 · {len(actions)} 步：{' → '.join(parts)}"
+
+    def _game_record_macro(self, side: str) -> None:
+        """录制侧键宏：用独立录制器，点同一个按钮结束。"""
+        if getattr(self, "_macro_side", None):
+            self._finish_macro_recording()
+            return
+        self._macro_side = side
+        self._macro_events: list = []
+        self.gm_macro_btn1.setText("■ 停止录制") if side == "x1" else self.gm_macro_btn2.setText("■ 停止录制")
+        self._toast("开始录制侧键宏：屏幕点击 / 按键 / 滚轮，再点按钮结束", theme.COLORS["warn"])
+        self._macro_recorder = winapi.Recorder(
+            lambda k, p, t: self._macro_events.append((k, p, t)))
+        self._macro_recorder.start()
+
+    def _finish_macro_recording(self) -> None:
+        side = getattr(self, "_macro_side", "")
+        rec = getattr(self, "_macro_recorder", None)
+        if rec:
+            rec.stop()
+            self._macro_recorder = None
+        events = list(getattr(self, "_macro_events", []))
+        acts = []
+        for i, (kind, payload, ts) in enumerate(events):
+            delay = 0
+            if i + 1 < len(events):
+                delay = min(60000, int(max(0.0, events[i + 1][2] - ts) * 1000))
+            if kind == "click":
+                x, y, btn = payload
+                acts.append({"kind": "click", "x": x, "y": y, "button": btn,
+                             "count": 1, "interval_ms": 100, "hold_ms": 20,
+                             "delay_after_ms": delay})
+            elif kind == "key":
+                acts.append({"kind": "key", "keys": payload[0], "key_hold_ms": 30,
+                             "delay_after_ms": delay})
+            elif kind == "wheel":
+                x, y = winapi.cursor_pos()
+                n, d = payload
+                acts.append({"kind": "wheel", "x": x, "y": y, "wheel_amount": n,
+                             "wheel_dir": d, "delay_after_ms": delay})
+        if side == "x1":
+            self.game_cfg.macro_x1 = acts
+            self.gm_macro1_lbl.setText(self._macro_summary(acts))
+            self.gm_macro_btn1.setText("录制宏")
+        else:
+            self.game_cfg.macro_x2 = acts
+            self.gm_macro2_lbl.setText(self._macro_summary(acts))
+            self.gm_macro_btn2.setText("录制宏")
+        self._game_sync()
+        self._toast(f"侧键 {side.upper()} 已绑定 {len(acts)} 步宏" if acts else "未录到操作",
+                    theme.COLORS["ok"] if acts else theme.COLORS["warn"])
+        self._macro_side = ""
 
     def _game_pick_window(self) -> None:
         self._game_pick = True

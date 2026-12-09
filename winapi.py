@@ -340,6 +340,44 @@ def resolve_target(x: int, y: int, target: int, use_child: bool) -> int:
     return window_at(x, y)
 
 
+def screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int]:
+    pt = wt.POINT(x, y)
+    user32.ScreenToClient(wt.HWND(hwnd), ctypes.byref(pt))
+    return int(pt.x), int(pt.y)
+
+
+def client_to_screen(hwnd: int, x: int, y: int) -> tuple[int, int]:
+    pt = wt.POINT(x, y)
+    user32.ClientToScreen(wt.HWND(hwnd), ctypes.byref(pt))
+    return int(pt.x), int(pt.y)
+
+
+def client_rect(hwnd: int) -> tuple[int, int, int, int]:
+    r = wt.RECT()
+    if user32.GetClientRect(wt.HWND(hwnd), ctypes.byref(r)):
+        return r.left, r.top, r.right, r.bottom
+    return 0, 0, 0, 0
+
+
+def background_client_click(hwnd: int, cx: int, cy: int, button: str = "left") -> bool:
+    """直接按客户区坐标投递，不依赖窗口当前在屏幕上的位置。"""
+    if not is_window(hwnd):
+        return False
+    lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    if button in XBUTTON:
+        data = XBUTTON[button]
+        mk = 0x0020 if data == 1 else 0x0040
+        user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
+        user32.PostMessageW(wt.HWND(hwnd), WM_XBUTTONDOWN, mk | (data << 16), lp)
+        user32.PostMessageW(wt.HWND(hwnd), WM_XBUTTONUP, mk | (data << 16), lp)
+        return True
+    md, mu, mk = _BG_MSG.get(button, _BG_MSG["left"])
+    user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
+    user32.PostMessageW(wt.HWND(hwnd), md, mk, lp)
+    user32.PostMessageW(wt.HWND(hwnd), mu, 0, lp)
+    return True
+
+
 def background_click(x: int, y: int, button: str = "left", target: int = 0,
                      use_child: bool = True) -> bool:
     hwnd = resolve_target(x, y, target, use_child)
@@ -360,6 +398,18 @@ def background_click(x: int, y: int, button: str = "left", target: int = 0,
     user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
     user32.PostMessageW(wt.HWND(hwnd), md, mk, lp)
     user32.PostMessageW(wt.HWND(hwnd), mu, 0, lp)
+    return True
+
+
+def background_client_wheel(hwnd: int, cx: int, cy: int, notches: int,
+                            direction: str = "down") -> bool:
+    if not is_window(hwnd):
+        return False
+    lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    delta = 120 if direction == "up" else -120
+    wp = (delta & 0xFFFF) << 16
+    for _ in range(max(1, notches)):
+        user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEWHEEL, wp, lp)
     return True
 
 
@@ -847,6 +897,11 @@ def mouse_up(button: str = "left") -> None:
     _send_mouse([(up, 0, 0, 0)])
 
 
+def mouse_click_at(x: int, y: int, button: str = "left", hold_ms: int = 20) -> None:
+    move_to(x, y)
+    click_here(button, hold_ms)
+
+
 def click_here(button: str = "left", hold_ms: int = 0) -> None:
     """在当前位置点击，不移动光标。"""
     if button in XBUTTON:
@@ -860,3 +915,68 @@ def click_here(button: str = "left", hold_ms: int = 0) -> None:
         _send_mouse([(down, 0, 0, 0)])
         time.sleep(hold_ms / 1000.0)
         _send_mouse([(up, 0, 0, 0)])
+
+
+# ================================================================ 窗口枚举（列表选择器）
+
+ENUMWINDOWS = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+user32.EnumWindows.argtypes = [ENUMWINDOWS, wt.LPARAM]
+user32.EnumWindows.restype = wt.BOOL
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsIconic.argtypes = [wt.HWND]
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+
+
+def _window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    r = wt.RECT()
+    if user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(r)):
+        return r.left, r.top, r.right - r.left, r.bottom - r.top
+    return 0, 0, 0, 0
+
+
+def list_windows(include_hidden: bool = False) -> list[dict]:
+    """枚举顶层窗口，返回可直接展示的列表。不要求窗口在前台。"""
+    out: list[dict] = []
+    seen: set[tuple[str, int]] = set()
+
+    @ENUMWINDOWS
+    def cb(hwnd, _lparam):
+        h = int(hwnd)
+        visible = bool(user32.IsWindowVisible(wt.HWND(h)))
+        if not visible and not include_hidden:
+            return True
+        info = window_info(h)
+        title = info.get("title", "")
+        if not title or title == "(无标题)":
+            return True
+        cls = info.get("cls", "")
+        # 跳过系统托盘/消息窗口等无意义项
+        if cls in ("Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"):
+            return True
+        key = (title, info.get("pid", 0))
+        if key in seen:
+            return True
+        seen.add(key)
+        x, y, w, hgt = _window_rect(h)
+        info.update({
+            "visible": visible,
+            "minimized": bool(user32.IsIconic(wt.HWND(h))),
+            "x": x, "y": y, "w": w, "h": hgt,
+        })
+        out.append(info)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    out.sort(key=lambda d: (not d["visible"], d["title"].lower()))
+    return out
+
+
+def activate_window(hwnd: int) -> bool:
+    """把窗口提到前台（仅用于调试/校验，不影响后台消息投递）。"""
+    if not is_window(hwnd):
+        return False
+    user32.ShowWindow(wt.HWND(hwnd), 9)
+    user32.SetForegroundWindow(wt.HWND(hwnd))
+    return True

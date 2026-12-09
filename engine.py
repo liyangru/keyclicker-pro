@@ -1,0 +1,664 @@
+"""动作模型与宏执行引擎（v3：条件动作 + 多任务组并行）。"""
+from __future__ import annotations
+
+import copy
+import random
+import threading
+import time
+from dataclasses import dataclass, asdict, field
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+import winapi
+
+BUTTON_LABELS = {"left": "左键", "right": "右键", "middle": "中键",
+                 "x1": "侧键1", "x2": "侧键2"}
+KEY_MODES = {"press": "按下并松开", "down": "仅按下", "up": "仅松开"}
+COND_KINDS = {
+    "none": "无条件", "color": "找色（最快）", "image": "找图（最快·固定画面）",
+    "ocr": "找文字（慢·任意字体）", "window": "窗口标题",
+}
+
+KIND_META = {
+    "click": {"label": "鼠标点击", "short": "点击", "color": "#6D8BFF"},
+    "key": {"label": "键盘按键", "short": "按键", "color": "#A16BFF"},
+    "text": {"label": "输入文本", "short": "文本", "color": "#35D07F"},
+    "delay": {"label": "等待", "short": "等待", "color": "#FFB020"},
+    "move": {"label": "鼠标移动", "short": "移动", "color": "#4FC3F7"},
+    "wheel": {"label": "滚轮滚动", "short": "滚轮", "color": "#FF8A65"},
+    "drag": {"label": "鼠标拖拽", "short": "拖拽", "color": "#F06292"},
+    "loop": {"label": "循环块", "short": "循环", "color": "#4DD0A6"},
+    "if": {"label": "条件块", "short": "条件", "color": "#FFA726"},
+}
+
+
+@dataclass
+class Action:
+    kind: str = "click"
+    enabled: bool = True
+    delay_after_ms: int = 0
+    note: str = ""
+
+    # click / move
+    x: int = 0
+    y: int = 0
+    button: str = "left"
+    count: int = 1
+    interval_ms: int = 100
+    hold_ms: int = 20
+    smooth: bool = False
+
+    # key
+    keys: str = "enter"
+    key_mode: str = "press"
+    key_hold_ms: int = 30
+    key_repeat: int = 1
+    key_interval_ms: int = 120
+
+    # text
+    text: str = ""
+    text_interval_ms: int = 15
+
+    # delay
+    wait_ms: int = 500
+
+    # wheel
+    wheel_dir: str = "down"
+    wheel_amount: int = 3
+
+    # drag
+    x2: int = 0
+    y2: int = 0
+    drag_ms: int = 300
+
+    # 条件
+    cond: str = "none"
+    cond_x: int = 0
+    cond_y: int = 0
+    cond_x2: int = 0
+    cond_y2: int = 0
+    cond_color: str = "#FFFFFF"
+    cond_tol: int = 12
+    cond_title: str = ""
+    cond_image: str = ""
+    cond_threshold: int = 86          # 找图相似度阈值（百分比）
+    cond_text: str = ""               # OCR 要找的文字
+    cond_match: str = "contains"      # contains / exact / regex
+    cond_ocr_conf: int = 60           # OCR 置信度阈值（百分比）
+    cond_fail: str = "skip"
+    cond_hit_x: int = 0               # 运行时：命中位置（找图/OCR）
+    cond_hit_y: int = 0
+
+    # 容器动作（loop / if）
+    children: list = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Action":
+        a = cls()
+        for k, v in (d or {}).items():
+            if k == "children":
+                continue
+            if hasattr(a, k):
+                setattr(a, k, v)
+        a.children = [Action.from_dict(x) for x in (d or {}).get("children", [])]
+        if a.kind not in KIND_META:
+            a.kind = "click"
+        if a.button not in BUTTON_LABELS:
+            a.button = "left"
+        if a.cond == "pixel":
+            a.cond = "color"
+            a.cond_x2, a.cond_y2 = a.cond_x, a.cond_y
+        elif a.cond == "region":
+            a.cond = "color"
+        if a.cond not in COND_KINDS:
+            a.cond = "none"
+        return a
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["children"] = [c.to_dict() for c in self.children]
+        return d
+
+    @property
+    def is_container(self) -> bool:
+        return self.kind in ("loop", "if")
+
+    # ------------------------------------------------------------ 展示
+    def title(self) -> str:
+        if self.note.strip():
+            return self.note.strip()
+        if self.kind == "click":
+            return f"{BUTTON_LABELS[self.button]}点击"
+        if self.kind == "key":
+            return self.keys.upper() if len(self.keys) <= 12 else self.keys
+        if self.kind == "text":
+            t = self.text.strip().replace("\n", " ")
+            return f"输入「{t[:10]}{'…' if len(t) > 10 else ''}」" if t else "输入文本"
+        if self.kind == "delay":
+            return f"等待 {self.wait_ms / 1000:.1f}s"
+        if self.kind == "move":
+            return "移动鼠标"
+        if self.kind == "wheel":
+            return f"滚轮{'上' if self.wheel_dir == 'up' else '下'}滚 {self.wheel_amount}"
+        if self.kind == "drag":
+            return "拖拽"
+        if self.kind == "loop":
+            return f"循环 {max(1, self.count)} 次（{len(self.children)} 步）"
+        if self.kind == "if":
+            return f"如果 {COND_KINDS.get(self.cond, '')}（{len(self.children)} 步）"
+        return KIND_META.get(self.kind, {}).get("label", "动作")
+
+    def summary(self) -> str:
+        if self.kind == "click":
+            s = f"{self.x}, {self.y} · {BUTTON_LABELS[self.button]} ×{self.count} · {self.interval_ms}ms"
+        elif self.kind == "key":
+            s = f"{self.keys} ×{self.key_repeat} · {self.key_interval_ms}ms"
+            if self.key_mode != "press":
+                s += f" · {KEY_MODES.get(self.key_mode, '')}"
+        elif self.kind == "text":
+            s = f"{len(self.text)} 个字符"
+        elif self.kind == "delay":
+            s = f"{self.wait_ms} ms"
+        elif self.kind == "move":
+            s = f"→ {self.x}, {self.y}" + (" · 平滑" if self.smooth else "")
+        elif self.kind == "wheel":
+            s = f"{'向上' if self.wheel_dir == 'up' else '向下'} {self.wheel_amount} 格"
+        elif self.kind == "drag":
+            s = f"{self.x},{self.y} → {self.x2},{self.y2} · {self.drag_ms}ms"
+        elif self.kind == "loop":
+            s = f"重复 {max(1, self.count)} 次 · 间隔 {self.interval_ms}ms · 内含 {len(self.children)} 步"
+        elif self.kind == "if":
+            s = f"{COND_KINDS.get(self.cond, '')} 成立才执行 · 内含 {len(self.children)} 步"
+        else:
+            s = ""
+        if self.cond != "none":
+            tag = COND_KINDS[self.cond]
+            if self.cond == "color" and (self.cond_x2 > self.cond_x or self.cond_y2 > self.cond_y):
+                tag = "找色·区域"
+            elif self.cond == "image":
+                tag = "找图"
+            s = f"⟨{tag}⟩ " + s
+        if self.delay_after_ms:
+            s += f" · 等 {self.delay_after_ms / 1000:.1f}s"
+        return s
+
+    def estimate_ms(self) -> int:
+        if self.kind == "click":
+            return (max(1, self.count) - 1) * max(1, self.interval_ms) + \
+                   max(1, self.count) * max(0, self.hold_ms) + self.delay_after_ms
+        if self.kind == "key":
+            n = max(1, len([c for c in self.keys.split(",") if c.strip()]))
+            return max(1, self.key_repeat) * n * (max(0, self.key_hold_ms)
+                                                  + max(1, self.key_interval_ms)) + self.delay_after_ms
+        if self.kind == "text":
+            return len(self.text) * max(0, self.text_interval_ms) + self.delay_after_ms
+        if self.kind == "delay":
+            return self.wait_ms + self.delay_after_ms
+        if self.kind == "move":
+            return (300 if self.smooth else 30) + self.delay_after_ms
+        if self.kind == "wheel":
+            return 30 + self.delay_after_ms
+        if self.kind == "drag":
+            return self.drag_ms + 60 + self.delay_after_ms
+        if self.kind == "loop":
+            inner = sum(c.estimate_ms() for c in self.children if c.enabled)
+            n = max(1, self.count)
+            return n * inner + max(0, n - 1) * max(0, self.interval_ms) + self.delay_after_ms
+        if self.kind == "if":
+            inner = sum(c.estimate_ms() for c in self.children if c.enabled)
+            return inner + self.delay_after_ms
+        return self.delay_after_ms
+
+
+@dataclass
+class TaskGroup:
+    """一个任务组 = 一个目标窗口 + 一串动作，可与其他组并行。"""
+
+    name: str = "任务组 1"
+    enabled: bool = True
+    target_hwnd: int = 0
+    actions: list[Action] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TaskGroup":
+        g = cls()
+        g.name = d.get("name") or "任务组"
+        g.enabled = bool(d.get("enabled", True))
+        g.target_hwnd = int(d.get("target_hwnd") or 0)
+        g.actions = [Action.from_dict(x) for x in d.get("actions", [])]
+        return g
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "enabled": self.enabled,
+            "target_hwnd": self.target_hwnd,
+            "actions": [a.to_dict() for a in self.actions],
+        }
+
+
+@dataclass
+class RunConfig:
+    order: str = "sequential"
+    loops: int = 1
+    loop_interval_ms: int = 0
+    start_delay_ms: int = 0
+    background: bool = False
+    target_hwnd: int = 0
+    use_child: bool = True
+    follow_cursor: bool = False
+    jitter: bool = False
+    jitter_pct: int = 15
+    offset_px: int = 0
+    theme: str = "light"
+    close_to_tray: bool = True
+    mode: str = "macro"
+    game: dict = field(default_factory=dict)
+
+
+# ================================================================ 条件判断
+
+def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
+    if a.cond == "none":
+        return True, ""
+    if a.cond == "color":
+        x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+        if x2 <= x1 and y2 <= y1:
+            ok = winapi.color_match(x1, y1, a.cond_color, a.cond_tol)
+            return ok, f"{x1},{y1} 处不是 {a.cond_color}（容差 {a.cond_tol}）"
+        hit = winapi.find_color(x1, y1, x2, y2, a.cond_color, a.cond_tol)
+        return hit is not None, f"区域 {x1},{y1}-{x2},{y2} 内没找到 {a.cond_color}（容差 {a.cond_tol}）"
+    if a.cond == "image":
+        if not a.cond_image:
+            return False, "还没选模板图"
+        import imgutil
+        tpl = imgutil.load_template(a.cond_image)
+        if tpl is None:
+            return False, f"模板图读取失败：{a.cond_image}"
+        x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+        if x2 <= x1 or y2 <= y1:
+            vx, vy, vw, vh = winapi.virtual_screen()
+            x1, y1, x2, y2 = vx, vy, vx + vw - 1, vy + vh - 1
+        hit = winapi.find_image(x1, y1, x2, y2, tpl,
+                                max(0.3, a.cond_threshold / 100.0))
+        if hit is None:
+            return False, f"区域内没找到模板（阈值 {a.cond_threshold}%）"
+        return True, ""
+    if a.cond == "ocr":
+        import ocrutil
+        if not a.cond_text.strip():
+            return False, "还没填要找的文字"
+        x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
+        if x2 <= x1 or y2 <= y1:
+            vx, vy, vw, vh = winapi.virtual_screen()
+            x1, y1, x2, y2 = vx, vy, vx + vw - 1, vy + vh - 1
+        hits = ocrutil.read_region(x1, y1, x2, y2)
+        target = a.cond_text.strip()
+        min_conf = a.cond_ocr_conf
+        import re as _re
+        for text, score, cx, cy, bw, bh in hits:
+            if score * 100 < min_conf:
+                continue
+            ok = False
+            if a.cond_match == "exact":
+                ok = text.strip() == target
+            elif a.cond_match == "regex":
+                try:
+                    ok = bool(_re.search(target, text))
+                except Exception:
+                    ok = False
+            else:
+                ok = target in text
+            if ok:
+                a.cond_hit_x, a.cond_hit_y = cx, cy
+                return True, ""
+        return False, f"区域内没有识别到「{target}」（共识别 {len(hits)} 处文字）"
+
+    if a.cond == "window":
+        info = winapi.window_info(cfg.target_hwnd)
+        if not info:
+            return False, "目标窗口不存在"
+        if a.cond_title and a.cond_title.lower() not in info["title"].lower():
+            return False, f"窗口标题不含「{a.cond_title}」"
+        return True, ""
+    return True, ""
+
+
+class MacroRunner(QThread):
+    """按动作序列执行一个任务组。"""
+
+    progress = Signal(int, int, int, int)
+    state = Signal(str)
+    done = Signal(bool, str)
+
+    def __init__(self, actions: list[Action], cfg: RunConfig, parent=None):
+        super().__init__(parent)
+        self.actions = [a for a in actions if a.enabled]
+        self.cfg = cfg
+        self._stop = threading.Event()
+        self.steps = 0
+        self._last_emit = 0.0
+        self._cur_loop = 0
+        self._cur_idx = 0
+        self.bg_failures = 0
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _sleep(self, ms: int) -> bool:
+        if ms <= 0:
+            return not self._stop.is_set()
+        end = time.perf_counter() + ms / 1000.0
+        while True:
+            left = end - time.perf_counter()
+            if left <= 0:
+                return True
+            if self._stop.is_set():
+                return False
+            time.sleep(left if left < 0.02 else 0.02)
+
+    def _emit(self, loop: int, idx: int, rep: int, force: bool = False) -> None:
+        now = time.perf_counter()
+        if force or now - self._last_emit >= 0.03:
+            self._last_emit = now
+            self.progress.emit(self.steps, loop, idx, rep)
+
+    def _point(self, a: Action) -> tuple[int, int]:
+        if self.cfg.follow_cursor and a.kind in ("click", "wheel", "drag"):
+            return winapi.cursor_pos()
+        x, y = a.x, a.y
+        if self.cfg.jitter and self.cfg.offset_px > 0:
+            x += random.randint(-self.cfg.offset_px, self.cfg.offset_px)
+            y += random.randint(-self.cfg.offset_px, self.cfg.offset_px)
+        return x, y
+
+    def _run_list(self, actions: list) -> bool:
+        for a in actions:
+            if self._stop.is_set():
+                return False
+            if not a.enabled:
+                continue
+            if not self._do(a):
+                return False
+        return True
+
+    def _do(self, a: Action) -> bool:
+        cfg = self.cfg
+        bg = cfg.background
+        target = cfg.target_hwnd
+
+        if a.kind == "loop":
+            n = max(1, a.count)
+            for i in range(n):
+                if not self._run_list(a.children):
+                    return False
+                if i < n - 1 and not self._sleep(max(0, a.interval_ms)):
+                    return False
+            if a.delay_after_ms and not self._sleep(a.delay_after_ms):
+                return False
+            return True
+
+        if a.kind == "if":
+            ok, why = check_condition(a, cfg)
+            if ok:
+                if not self._run_list(a.children):
+                    return False
+            elif a.cond_fail == "stop":
+                self.state.emit(f"条件块不成立，停止任务：{why}")
+                return False
+            else:
+                self.state.emit(f"条件块不成立，跳过：{why}")
+            if a.delay_after_ms and not self._sleep(a.delay_after_ms):
+                return False
+            return True
+
+        if a.cond != "none":
+            ok, why = check_condition(a, cfg)
+            if not ok:
+                if a.cond_fail == "stop":
+                    self.state.emit(f"条件不满足，停止任务：{why}")
+                    return False
+                self.state.emit(f"条件不满足，跳过：{why}")
+                return True
+
+        if a.kind == "click":
+            x, y = self._point(a)
+            for rep in range(max(1, a.count)):
+                if self._stop.is_set():
+                    return False
+                if bg:
+                    if not winapi.background_click(x, y, a.button, target, cfg.use_child):
+                        self.bg_failures += 1
+                else:
+                    winapi.foreground_click(x, y, a.button, a.hold_ms)
+                self.steps += 1
+                self._emit(self._cur_loop, self._cur_idx, rep + 1)
+                if rep < a.count - 1:
+                    iv = a.interval_ms
+                    if cfg.jitter and cfg.jitter_pct:
+                        k = cfg.jitter_pct / 100.0
+                        iv = int(iv * random.uniform(1 - k, 1 + k))
+                    if not self._sleep(max(1, iv)):
+                        return False
+
+        elif a.kind == "key":
+            combos = [c.strip() for c in a.keys.split(",") if c.strip()] or ["enter"]
+            for rep in range(max(1, a.key_repeat)):
+                for combo in combos:
+                    if self._stop.is_set():
+                        return False
+                    if bg:
+                        if not winapi.background_key(combo, a.key_hold_ms, target, a.key_mode):
+                            self.bg_failures += 1
+                    else:
+                        winapi.foreground_key(combo, a.key_hold_ms, a.key_mode)
+                    self.steps += 1
+                    self._emit(self._cur_loop, self._cur_idx, rep + 1)
+                    if combo is not combos[-1] and not self._sleep(max(1, a.key_interval_ms)):
+                        return False
+                if rep < a.key_repeat - 1 and not self._sleep(max(1, a.key_interval_ms)):
+                    return False
+
+        elif a.kind == "text":
+            if self._stop.is_set():
+                return False
+            if bg:
+                if not winapi.background_text(a.text, target, a.text_interval_ms):
+                    self.bg_failures += 1
+            else:
+                winapi.foreground_text(a.text, a.text_interval_ms)
+            self.steps += 1
+            self._emit(self._cur_loop, self._cur_idx, 1)
+
+        elif a.kind == "delay":
+            if not self._sleep(max(0, a.wait_ms)):
+                return False
+            self._emit(self._cur_loop, self._cur_idx, 1)
+
+        elif a.kind == "move":
+            x, y = self._point(a)
+            if bg:
+                pass
+            elif a.smooth:
+                cx, cy = winapi.cursor_pos()
+                steps = 24
+                for i in range(1, steps + 1):
+                    k = i / steps
+                    winapi.move_to(int(cx + (x - cx) * k), int(cy + (y - cy) * k))
+                    if not self._sleep(12):
+                        return False
+            else:
+                winapi.move_to(x, y)
+            self._emit(self._cur_loop, self._cur_idx, 1)
+
+        elif a.kind == "wheel":
+            x, y = self._point(a)
+            if bg:
+                if not winapi.background_wheel(x, y, a.wheel_amount, a.wheel_dir, target, cfg.use_child):
+                    self.bg_failures += 1
+            else:
+                winapi.foreground_wheel(x, y, a.wheel_amount, a.wheel_dir)
+            self.steps += 1
+            self._emit(self._cur_loop, self._cur_idx, 1)
+
+        elif a.kind == "drag":
+            x, y = self._point(a)
+            if bg:
+                winapi.background_click(x, y, a.button, target, cfg.use_child)
+                winapi.background_click(a.x2, a.y2, a.button, target, cfg.use_child)
+            else:
+                winapi.foreground_drag(x, y, a.x2, a.y2, a.drag_ms, a.button)
+            self.steps += 1
+            self._emit(self._cur_loop, self._cur_idx, 1)
+
+        if a.delay_after_ms > 0 and not self._sleep(a.delay_after_ms):
+            return False
+        return True
+
+    def run(self) -> None:
+        if not self.actions:
+            self.done.emit(False, "没有可执行的动作")
+            return
+        cfg = self.cfg
+        if cfg.start_delay_ms > 0:
+            self.state.emit(f"启动延时 {cfg.start_delay_ms / 1000:.1f}s")
+            if not self._sleep(cfg.start_delay_ms):
+                self.done.emit(False, "已停止")
+                return
+
+        loop = 0
+        self.steps = 0
+        try:
+            while not self._stop.is_set():
+                loop += 1
+                order = list(range(len(self.actions)))
+                if cfg.order == "random":
+                    random.shuffle(order)
+                for idx in order:
+                    if self._stop.is_set():
+                        break
+                    a = self.actions[idx]
+                    self._cur_loop, self._cur_idx = loop, idx
+                    self._emit(loop, idx, 0, force=True)
+                    if not self._do(a):
+                        break
+                if self._stop.is_set():
+                    break
+                if cfg.loops and loop >= cfg.loops:
+                    break
+                if cfg.loop_interval_ms > 0 and not self._sleep(cfg.loop_interval_ms):
+                    break
+        except Exception as exc:  # noqa: BLE001
+            self.done.emit(False, f"运行出错：{exc}")
+            return
+        self._emit(loop, 0, 0, force=True)
+        self.done.emit(True, "已停止" if self._stop.is_set() else "执行完成")
+
+
+class ParallelRunner(QObject):
+    """把多个任务组各开一个线程并行跑（后台模式）。"""
+
+    tick = Signal(str, int, int)      # 当前描述, 总步数, 轮次
+    done = Signal(bool, str)
+
+    def __init__(self, groups: list[TaskGroup], cfg: RunConfig, parent=None):
+        super().__init__(parent)
+        self.groups = [g for g in groups if g.enabled and any(a.enabled for a in g.actions)]
+        self.cfg = cfg
+        self.runners: list[MacroRunner] = []
+        self._steps: dict[str, int] = {}
+        self._finished = 0
+        self._stopped = False
+        self._failures = 0
+        self._failed_groups = 0
+
+    @property
+    def running(self) -> bool:
+        return any(r.isRunning() for r in self.runners)
+
+    def start(self) -> None:
+        if not self.groups:
+            self.done.emit(False, "没有可执行的任务组")
+            return
+        parallel = len(self.groups) > 1
+        for g in self.groups:
+            cfg = copy.copy(self.cfg)
+            cfg.target_hwnd = g.target_hwnd
+            if parallel:
+                cfg.background = True
+            self._steps[g.name] = 0
+            r = MacroRunner(g.actions, cfg)
+            r.progress.connect(lambda s, loop, idx, rep, g=g: self._on_progress(g, s, loop, idx, rep))
+            r.state.connect(lambda t, g=g: self.tick.emit(f"{g.name} · {t}", self.total, 0))
+            r.done.connect(lambda ok, msg, g=g: self._on_group_done(g, ok, msg))
+            self.runners.append(r)
+        for r in self.runners:
+            r.start()
+
+    @property
+    def total(self) -> int:
+        return sum(self._steps.values())
+
+    def _on_progress(self, g: TaskGroup, steps: int, loop: int, idx: int, rep: int) -> None:
+        self._steps[g.name] = steps
+        desc = g.name
+        if 0 <= idx < len(g.actions):
+            a = g.actions[idx]
+            desc = f"{g.name} · {a.title()}"
+            if a.kind == "click" and rep:
+                desc += f" {rep}/{a.count}"
+        self.tick.emit(desc, self.total, loop)
+
+    def _on_group_done(self, g: TaskGroup, ok: bool, msg: str) -> None:
+        self._finished += 1
+        if not ok:
+            self._stopped = True
+            self._failed_groups += 1
+            self.state_message = f"{g.name}：{msg}"
+        if self._finished >= len(self.runners):
+            total = self.total
+            if self._failed_groups:
+                self.done.emit(False, f"{self._failed_groups} 个组出错 · 共 {total} 步 · {getattr(self, 'state_message', '')}")
+            elif self._stopped:
+                self.done.emit(True, f"已停止 · 共 {total} 步")
+            else:
+                self.done.emit(True, f"执行完成 · {len(self.runners)} 个任务组 · 共 {total} 步")
+
+    def stop(self) -> None:
+        for r in self.runners:
+            r.stop()
+
+    @property
+    def bg_failures(self) -> int:
+        return sum(r.bg_failures for r in self.runners)
+
+
+def run_once(a: Action, cfg: RunConfig) -> None:
+    """试运行单步。"""
+    bg = cfg.background
+    target = cfg.target_hwnd
+    if a.kind == "click":
+        if bg:
+            winapi.background_click(a.x, a.y, a.button, target, cfg.use_child)
+        else:
+            winapi.foreground_click(a.x, a.y, a.button, a.hold_ms)
+    elif a.kind == "key":
+        for combo in [c.strip() for c in a.keys.split(",") if c.strip()]:
+            if bg:
+                winapi.background_key(combo, a.key_hold_ms, target, a.key_mode)
+            else:
+                winapi.foreground_key(combo, a.key_hold_ms, a.key_mode)
+    elif a.kind == "text":
+        if bg:
+            winapi.background_text(a.text, target, a.text_interval_ms)
+        else:
+            winapi.foreground_text(a.text, a.text_interval_ms)
+    elif a.kind == "move":
+        winapi.move_to(a.x, a.y)
+    elif a.kind == "wheel":
+        if bg:
+            winapi.background_wheel(a.x, a.y, a.wheel_amount, a.wheel_dir, target, cfg.use_child)
+        else:
+            winapi.foreground_wheel(a.x, a.y, a.wheel_amount, a.wheel_dir)
+    elif a.kind == "drag":
+        winapi.foreground_drag(a.x, a.y, a.x2, a.y2, a.drag_ms, a.button)

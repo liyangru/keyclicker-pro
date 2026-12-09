@@ -55,6 +55,7 @@ from engine import (
     RunConfig,
     TaskGroup,
     check_condition,
+    coord_mode,
     run_once,
 )
 from widgets import (
@@ -158,9 +159,10 @@ class SettingsDialog(QDialog):
         self.s_offset.setFixedWidth(84)
         self.tg_child = ToggleSwitch(cfg.use_child)
         self.seg_coord = Segmented(
-            [("screen", "屏幕坐标"), ("window", "窗口坐标"),
-             ("scale", "自适应缩放")], cfg.coord_space)
-        self.seg_coord.setFixedWidth(280)
+            [("auto", "智能"), ("screen", "屏幕"), ("window", "窗口"),
+             ("scale", "缩放")], cfg.coord_space, columns=2)
+        self.seg_coord.setMinimumWidth(200)
+        self.seg_coord.setMaximumWidth(320)
         self.tg_tray = ToggleSwitch(cfg.close_to_tray)
 
         def opt(widget: ToggleSwitch, text: str, tip: str = "") -> QWidget:
@@ -222,8 +224,9 @@ class SettingsDialog(QDialog):
         c.offset_px = max(0, self.s_offset.value())
         c.use_child = self.tg_child.isChecked()
         c.coord_space = self.seg_coord.value()
-        if c.coord_space == "scale" and self.group and self.group.target_hwnd:
-            c.scale_ref_w, c.scale_ref_h = winapi.client_rect_size(self.group.target_hwnd)
+        group = getattr(self.parent(), "group", None)
+        if c.coord_space in ("auto", "scale") and group and group.target_hwnd:
+            c.scale_ref_w, c.scale_ref_h = winapi.client_rect_size(group.target_hwnd)
         c.close_to_tray = self.tg_tray.isChecked()
         self.accept()
 
@@ -283,6 +286,8 @@ class MainWindow(QMainWindow):
         self._rebuild_groups()
         self._select(0 if self.actions else -1)
         self._update_target_card()
+        self._update_coord_button()
+        self.tg_infinite.setChecked(self.cfg.loops == 0)
         self._apply_theme(self.cfg.theme)
 
         self.hotkeys = winapi.HotkeyWorker(
@@ -327,6 +332,8 @@ class MainWindow(QMainWindow):
                 for k, v in (data.get("config") or {}).items():
                     if hasattr(cfg, k):
                         setattr(cfg, k, v)
+                if cfg.coord_space == "screen":
+                    cfg.coord_space = "auto"
                 self.cfg = cfg
                 self.groups = [TaskGroup(name="任务组 1", actions=acts)]
                 self.profile_name = name
@@ -363,6 +370,12 @@ class MainWindow(QMainWindow):
         for k, v in (data.get("config") or {}).items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)
+        # 旧配置的 screen 迁移到万能模式；有绑定窗口时自动记录缩放基准
+        if cfg.coord_space == "screen":
+            cfg.coord_space = "auto"
+        if cfg.coord_space in ("auto", "scale") and self.groups and self.groups[0].target_hwnd:
+            cfg.scale_ref_w, cfg.scale_ref_h = winapi.client_rect_size(
+                self.groups[0].target_hwnd)
         self.cfg = cfg
         self.gi = 0
         self._loading = False
@@ -1365,6 +1378,14 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.lbl_est)
 
         lay.addStretch(1)
+        self.tg_infinite = ToggleSwitch(self.cfg.loops == 0)
+        self.tg_infinite.setToolTip("开启后整体无限循环，直到按 F6/F8 停止")
+        self.tg_infinite.toggled.connect(self._on_infinite_toggled)
+        inf_lab = QLabel("无限循环")
+        inf_lab.setObjectName("Muted")
+        lay.addWidget(inf_lab)
+        lay.addWidget(self.tg_infinite)
+        lay.addSpacing(10)
         self.btn_start = QPushButton("▶  开始 (F6)")
         self.btn_start.setObjectName("Primary")
         self.btn_start.setCursor(Qt.PointingHandCursor)
@@ -2107,15 +2128,15 @@ class MainWindow(QMainWindow):
 
         def done(x: int, y: int) -> None:
             mode = "屏幕"
-            if self.cfg.coord_space in ("window", "scale") and self.group and self.group.target_hwnd:
+            cm = coord_mode(self.cfg)
+            if cm in ("window", "scale") and self.group and self.group.target_hwnd:
                 x, y = winapi.screen_to_client(self.group.target_hwnd, x, y)
                 mode = "窗口"
-                if (self.cfg.coord_space == "scale"
-                        and self.cfg.scale_ref_w and self.cfg.scale_ref_h):
+                if cm == "scale" and self.cfg.scale_ref_w and self.cfg.scale_ref_h:
                     cw, ch = winapi.client_rect_size(self.group.target_hwnd)
                     x = int(round(x * self.cfg.scale_ref_w / max(1, cw)))
                     y = int(round(y * self.cfg.scale_ref_h / max(1, ch)))
-                    mode = "自适应"
+                    mode = "智能"
             setter(x, y)
             self._set_status(f"已拾取 {mode}坐标 {x}, {y}", theme.COLORS["ok"])
             self._toast(f"已拾取 {x}, {y}")
@@ -2190,6 +2211,8 @@ class MainWindow(QMainWindow):
         else:
             if 0 <= self.gi < len(self.groups):
                 self.groups[self.gi].target_hwnd = hwnd
+            if self.cfg.coord_space in ("auto", "scale"):
+                self.cfg.scale_ref_w, self.cfg.scale_ref_h = winapi.client_rect_size(hwnd)
             self._update_target_card()
             self._log(f"「{self.groups[self.gi].name}」绑定窗口：{title}", theme.COLORS["accent"])
             self._toast(f"已绑定：{title[:24]}")
@@ -2217,28 +2240,36 @@ class MainWindow(QMainWindow):
         self.cfg.background = on
         self._save_timer.start()
 
-    def _toggle_coord_space(self) -> None:
-        order = ["screen", "window", "scale"]
-        nxt = order[(order.index(self.cfg.coord_space) + 1) % len(order)]
-        if nxt in ("window", "scale") and (not self.group or not self.group.target_hwnd):
-            self._toast("先在宏模式给当前任务组绑定窗口", theme.COLORS["warn"])
-            return
-        self.cfg.coord_space = nxt
-        if nxt == "scale" and self.group and self.group.target_hwnd:
-            self.cfg.scale_ref_w, self.cfg.scale_ref_h = winapi.client_rect_size(
-                self.group.target_hwnd)
-            self._toast(f"自适应缩放已开启，基准 {self.cfg.scale_ref_w}×{self.cfg.scale_ref_h}",
-                        theme.COLORS["ok"])
-        elif nxt == "window":
-            self._toast("已切换：窗口客户区坐标", theme.COLORS["ok"])
+    def _on_infinite_toggled(self, on: bool) -> None:
+        if on:
+            self.cfg.loops = 0
+            self._log("整体循环：无限，按 F6/F8 停止", theme.COLORS["accent"])
         else:
-            self._toast("已切换：屏幕绝对坐标")
+            self.cfg.loops = max(1, self.cfg.loops or 1)
+            self._log(f"整体循环：{self.cfg.loops} 轮", theme.COLORS["muted"])
+        self._save_timer.start()
+
+    def _toggle_coord_space(self) -> None:
+        # 万能模式：有窗口就客户区 + 自动缩放，没窗口退回屏幕坐标
+        nxt = "screen" if self.cfg.coord_space != "screen" else "auto"
+        self.cfg.coord_space = nxt
+        if nxt == "auto":
+            if self.group and self.group.target_hwnd:
+                self.cfg.scale_ref_w, self.cfg.scale_ref_h = winapi.client_rect_size(
+                    self.group.target_hwnd)
+                self._toast(f"智能坐标：客户区 + 自动缩放（基准 {self.cfg.scale_ref_w}×{self.cfg.scale_ref_h}）",
+                            theme.COLORS["ok"])
+            else:
+                self._toast("智能坐标：未绑定窗口，先用屏幕坐标；绑定后自动切客户区", theme.COLORS["warn"])
+        else:
+            self._toast("已切换：屏幕绝对坐标（特殊场景用）")
         self._update_coord_button()
         self._save_timer.start()
 
     def _update_coord_button(self) -> None:
         if hasattr(self, "btn_coord"):
-            labels = {"screen": "屏幕坐标", "window": "窗口坐标", "scale": "自适应缩放"}
+            labels = {"auto": "智能坐标", "screen": "屏幕坐标",
+                      "window": "窗口坐标", "scale": "自适应缩放"}
             enabled = self.cfg.coord_space != "screen"
             self.btn_coord.setText(labels.get(self.cfg.coord_space, "屏幕坐标"))
             self.btn_coord.setStyleSheet(
@@ -2591,6 +2622,8 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.cfg, self)
         if dlg.exec() == QDialog.Accepted:
             self.tg_bg.setChecked(self.cfg.background)
+            self.tg_infinite.setChecked(self.cfg.loops == 0)
+            self._update_coord_button()
             self._log("执行设置已更新", theme.COLORS["accent"])
             self._save_timer.start()
 
@@ -2615,8 +2648,9 @@ class MainWindow(QMainWindow):
         rows.append(("屏幕取色", color is not None,
                      f"当前像素 {winapi.color_hex(x, y)}" if color else "抓屏失败"))
 
-        if self.cfg.target_hwnd:
-            info = winapi.window_info(self.cfg.target_hwnd)
+        target_hwnd = (self.group.target_hwnd if self.group else 0) or self.cfg.target_hwnd
+        if target_hwnd:
+            info = winapi.window_info(target_hwnd)
             rows.append(("后台目标", bool(info),
                          f"{info['title']} [{info['cls']}]" if info else "窗口已关闭"))
         else:

@@ -334,14 +334,82 @@ _BG_MSG = {
 
 
 def resolve_target(x: int, y: int, target: int, use_child: bool) -> int:
-    """决定消息投递给谁：优先坐标处的子控件，否则用绑定的顶层窗口。"""
+    """决定消息投递给谁：优先绑定窗口内的子控件，不依赖窗口是否在屏幕上。"""
     if target and is_window(target):
         if use_child:
-            child = user32.WindowFromPoint(wt.POINT(x, y))
-            if child and user32.IsChild(wt.HWND(target), child):
-                return int(child)
+            pt = wt.POINT(x, y)
+            user32.ScreenToClient(wt.HWND(target), ctypes.byref(pt))
+            child = _child_at(target, pt.x, pt.y)
+            if child != target:
+                return child
         return target
     return window_at(x, y)
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("flags", wt.DWORD),
+        ("hwndActive", wt.HWND),
+        ("hwndFocus", wt.HWND),
+        ("hwndCapture", wt.HWND),
+        ("hwndMenuOwner", wt.HWND),
+        ("hwndMoveSize", wt.HWND),
+        ("hwndCaret", wt.HWND),
+        ("rcCaret", wt.RECT),
+    ]
+
+
+user32.GetGUIThreadInfo.argtypes = [wt.DWORD, ctypes.POINTER(GUITHREADINFO)]
+user32.GetGUIThreadInfo.restype = wt.BOOL
+user32.ChildWindowFromPointEx.argtypes = [wt.HWND, wt.POINT, wt.UINT]
+user32.ChildWindowFromPointEx.restype = wt.HWND
+user32.MapWindowPoints.argtypes = [wt.HWND, wt.HWND, ctypes.POINTER(wt.POINT), wt.UINT]
+user32.MapWindowPoints.restype = wt.INT
+
+
+def _focus_target(target: int) -> int:
+    """后台键盘要投给目标线程里真正有焦点的子控件，投顶层很多程序收不到。"""
+    if not target or not is_window(target):
+        return target
+    try:
+        pid = wt.DWORD(0)
+        tid = user32.GetWindowThreadProcessId(wt.HWND(target), ctypes.byref(pid))
+        if tid:
+            info = GUITHREADINFO()
+            info.cbSize = ctypes.sizeof(GUITHREADINFO)
+            if user32.GetGUIThreadInfo(tid, ctypes.byref(info)) and info.hwndFocus:
+                focus = int(info.hwndFocus)
+                if focus == target or user32.IsChild(wt.HWND(target), wt.HWND(focus)):
+                    return focus
+    except Exception:
+        pass
+    return target
+
+
+def _child_at(hwnd: int, cx: int, cy: int) -> int:
+    """按客户区坐标找子控件，不依赖窗口当前是否在屏幕上。"""
+    try:
+        child = user32.ChildWindowFromPointEx(
+            wt.HWND(hwnd), wt.POINT(int(cx), int(cy)), 0x0001 | 0x0002 | 0x0004)
+        if child and int(child) not in (0, hwnd):
+            return int(child)
+    except Exception:
+        pass
+    return hwnd
+
+
+def _child_point(hwnd: int, cx: int, cy: int) -> tuple[int, int, int]:
+    """返回 (投递目标, 目标内坐标)。子控件的坐标要转换成子控件自己的客户区。"""
+    dst = _child_at(hwnd, cx, cy)
+    if dst == hwnd:
+        return hwnd, cx, cy
+    try:
+        pt = wt.POINT(int(cx), int(cy))
+        user32.MapWindowPoints(wt.HWND(hwnd), wt.HWND(dst), ctypes.byref(pt), 1)
+        return dst, int(pt.x), int(pt.y)
+    except Exception:
+        return dst, cx, cy
 
 
 def screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int]:
@@ -363,22 +431,24 @@ def client_rect(hwnd: int) -> tuple[int, int, int, int]:
     return 0, 0, 0, 0
 
 
-def background_client_click(hwnd: int, cx: int, cy: int, button: str = "left") -> bool:
+def background_client_click(hwnd: int, cx: int, cy: int, button: str = "left",
+                            use_child: bool = True) -> bool:
     """直接按客户区坐标投递，不依赖窗口当前在屏幕上的位置。"""
     if not is_window(hwnd):
         return False
+    dst, cx, cy = _child_point(hwnd, cx, cy) if use_child else (hwnd, cx, cy)
     lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
     if button in XBUTTON:
         data = XBUTTON[button]
         mk = 0x0020 if data == 1 else 0x0040
-        user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
-        user32.PostMessageW(wt.HWND(hwnd), WM_XBUTTONDOWN, mk | (data << 16), lp)
-        user32.PostMessageW(wt.HWND(hwnd), WM_XBUTTONUP, mk | (data << 16), lp)
+        user32.PostMessageW(wt.HWND(dst), WM_MOUSEMOVE, 0, lp)
+        user32.PostMessageW(wt.HWND(dst), WM_XBUTTONDOWN, mk | (data << 16), lp)
+        user32.PostMessageW(wt.HWND(dst), WM_XBUTTONUP, mk | (data << 16), lp)
         return True
     md, mu, mk = _BG_MSG.get(button, _BG_MSG["left"])
-    user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
-    user32.PostMessageW(wt.HWND(hwnd), md, mk, lp)
-    user32.PostMessageW(wt.HWND(hwnd), mu, 0, lp)
+    user32.PostMessageW(wt.HWND(dst), WM_MOUSEMOVE, 0, lp)
+    user32.PostMessageW(wt.HWND(dst), md, mk, lp)
+    user32.PostMessageW(wt.HWND(dst), mu, 0, lp)
     return True
 
 
@@ -402,6 +472,48 @@ def background_client_mouse_up(hwnd: int, cx: int, cy: int,
     lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
     _, mu, _ = _BG_MSG.get(button, _BG_MSG["left"])
     user32.PostMessageW(wt.HWND(hwnd), mu, 0, lp)
+    return True
+
+
+def background_client_move(hwnd: int, cx: int, cy: int, use_child: bool = True) -> bool:
+    """后台移动：只投递 WM_MOUSEMOVE，不移动系统光标。"""
+    if not is_window(hwnd):
+        return False
+    dst, cx, cy = _child_point(hwnd, cx, cy) if use_child else (hwnd, cx, cy)
+    lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    user32.PostMessageW(wt.HWND(dst), WM_MOUSEMOVE, 0, lp)
+    return True
+
+
+def background_client_drag(hwnd: int, x1: int, y1: int, x2: int, y2: int,
+                           duration_ms: int = 200, button: str = "left",
+                           use_child: bool = True) -> bool:
+    """后台拖拽：按下 → 分步移动 → 抬起，全部投递到目标客户区。"""
+    if not is_window(hwnd):
+        return False
+    dst, x1, y1 = _child_point(hwnd, x1, y1) if use_child else (hwnd, x1, y1)
+    if dst != hwnd:
+        try:
+            pt = wt.POINT(int(x2), int(y2))
+            user32.MapWindowPoints(wt.HWND(hwnd), wt.HWND(dst), ctypes.byref(pt), 1)
+            x2, y2 = int(pt.x), int(pt.y)
+        except Exception:
+            pass
+    md, mu, mk = _BG_MSG.get(button, _BG_MSG["left"])
+
+    def lp(cx: int, cy: int) -> int:
+        return ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+
+    user32.PostMessageW(wt.HWND(dst), WM_MOUSEMOVE, 0, lp(x1, y1))
+    user32.PostMessageW(wt.HWND(dst), md, mk, lp(x1, y1))
+    total = max(50, int(duration_ms))
+    steps = max(1, min(60, total // 16))
+    for i in range(1, steps + 1):
+        cx = int(round(x1 + (x2 - x1) * i / steps))
+        cy = int(round(y1 + (y2 - y1) * i / steps))
+        user32.PostMessageW(wt.HWND(dst), WM_MOUSEMOVE, mk, lp(cx, cy))
+        time.sleep(total / steps / 1000.0)
+    user32.PostMessageW(wt.HWND(dst), mu, 0, lp(x2, y2))
     return True
 
 
@@ -429,14 +541,15 @@ def background_click(x: int, y: int, button: str = "left", target: int = 0,
 
 
 def background_client_wheel(hwnd: int, cx: int, cy: int, notches: int,
-                            direction: str = "down") -> bool:
+                            direction: str = "down", use_child: bool = True) -> bool:
     if not is_window(hwnd):
         return False
+    dst, cx, cy = _child_point(hwnd, cx, cy) if use_child else (hwnd, cx, cy)
     lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
     delta = 120 if direction == "up" else -120
     wp = (delta & 0xFFFF) << 16
     for _ in range(max(1, notches)):
-        user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEWHEEL, wp, lp)
+        user32.PostMessageW(wt.HWND(dst), WM_MOUSEWHEEL, wp, lp)
     return True
 
 
@@ -462,30 +575,34 @@ def background_key(combo: str, hold_ms: int = 30, target: int = 0,
     vks = parse_combo(combo)
     if not vks:
         return False
+    dst = _focus_target(target)
     scan = {vk: user32.MapVirtualKeyW(vk, 0) & 0xFF for vk in vks}
     if mode != "up":
         for vk in vks:
             ext = (1 << 24) if vk in EXTENDED_VKS else 0
-            user32.PostMessageW(wt.HWND(target), WM_KEYDOWN, vk, 1 | (scan[vk] << 16) | ext)
+            user32.PostMessageW(wt.HWND(dst), WM_KEYDOWN, vk, 1 | (scan[vk] << 16) | ext)
     if mode == "down":
         return True
     if mode == "press":
         time.sleep(max(0, hold_ms) / 1000.0)
     for vk in reversed(vks):
         ext = (1 << 24) if vk in EXTENDED_VKS else 0
-        user32.PostMessageW(wt.HWND(target), WM_KEYUP, vk,
+        user32.PostMessageW(wt.HWND(dst), WM_KEYUP, vk,
                             1 | (scan[vk] << 16) | ext | (1 << 30) | (1 << 31))
+    # 不再额外补 WM_CHAR：Qt/浏览器会同时处理 WM_KEYDOWN 和 WM_CHAR，导致重复字符。
+    # 需要输入整段文字时用「文本」动作，那个走 background_text 的 WM_CHAR。
     return True
 
 
 def background_text(text: str, target: int = 0, interval_ms: int = 10) -> bool:
     if not target or not is_window(target):
         return False
+    dst = _focus_target(target)
     text = text.replace("\r\n", "\n").replace("\n", "\r")
     for ch in text:
         code = ord(ch)
         if code <= 0xFFFF:
-            user32.PostMessageW(wt.HWND(target), WM_CHAR, code, 1)
+            user32.PostMessageW(wt.HWND(dst), WM_CHAR, code, 1)
             if interval_ms:
                 time.sleep(interval_ms / 1000.0)
     return True
@@ -1075,7 +1192,7 @@ def client_rect_size(hwnd: int) -> tuple[int, int]:
 
 
 def background_client_click_scaled(hwnd: int, cx: int, cy: int, ref_w: int, ref_h: int,
-                                   button: str = "left") -> bool:
+                                   button: str = "left", use_child: bool = True) -> bool:
     """按录制时的窗口尺寸比例换算点击位置，窗口缩放后仍能命中同一控件。"""
     if not is_window(hwnd):
         return False
@@ -1085,4 +1202,4 @@ def background_client_click_scaled(hwnd: int, cx: int, cy: int, ref_w: int, ref_
         cy = int(round(cy * h / ref_h))
     cx = max(0, min(w - 1, cx))
     cy = max(0, min(h - 1, cy))
-    return background_client_click(hwnd, cx, cy, button)
+    return background_client_click(hwnd, cx, cy, button, use_child)

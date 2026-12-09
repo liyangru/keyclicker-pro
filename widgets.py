@@ -541,24 +541,48 @@ class PointPicker(QWidget):
     picked = Signal(int, int)
     closed = Signal()
 
-    def __init__(self, hint: str = "点击拾取坐标 · 右键 / Esc 取消", parent=None):
+    def __init__(self, hint: str = "拖动十字微调 · Enter 确认 · 右键/Esc 取消", parent=None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setCursor(Qt.CrossCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self._hint = hint
         self._pos = winapi.cursor_pos()
+        self._marker = self._pos
+        self._dragging = False
         rect = QApplication.primaryScreen().virtualGeometry()
         self.setGeometry(rect)
         self._origin = (rect.x(), rect.y())
         self._dpr = self.devicePixelRatioF() or 1.0
+        self._ok = QPushButton("确定", self)
+        self._ok.setObjectName("Primary")
+        self._ok.setFixedSize(76, 30)
+        self._ok.setFocusPolicy(Qt.NoFocus)
+        self._ok.clicked.connect(self._confirm)
+        self._place_ok()
+
+    def _place_ok(self) -> None:
+        if not hasattr(self, "_ok"):
+            return
+        x, y = self._local(self._marker)
+        bx = min(max(10, x + 26), max(10, self.width() - 86))
+        by = min(max(10, y - 44), max(10, self.height() - 40))
+        self._ok.move(int(bx), int(by))
+        self._ok.show()
+        self._ok.raise_()
 
     def _local(self, pt) -> tuple[float, float]:
         return ((pt[0] - self._origin[0]) / self._dpr,
                 (pt[1] - self._origin[1]) / self._dpr)
 
+    def _confirm(self):
+        if self._marker:
+            self.picked.emit(self._marker[0], self._marker[1])
+        self.close()
+
     def showEvent(self, event):
         super().showEvent(event)
+        self._place_ok()
         self.activateWindow()
         self.setFocus(Qt.ActiveWindowFocusReason)
 
@@ -567,26 +591,45 @@ class PointPicker(QWidget):
         super().closeEvent(event)
 
     def mousePressEvent(self, event):
+        self._pos = winapi.cursor_pos()
         if event.button() == Qt.LeftButton:
-            x, y = winapi.cursor_pos()
-            self.picked.emit(x, y)
-            self.close()
+            mx, my = self._local(self._marker)
+            cx, cy = self._local(self._pos)
+            if (mx - cx) ** 2 + (my - cy) ** 2 <= 26 ** 2:
+                self._dragging = True
+            else:
+                self._marker = self._pos
+            self._place_ok()
+            self.update()
         elif event.button() == Qt.RightButton:
             self.close()
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._confirm()
+
     def mouseMoveEvent(self, event):
         self._pos = winapi.cursor_pos()
+        if self._dragging:
+            self._marker = self._pos
+            self._place_ok()
         self.update()
 
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._dragging = False
+
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape:
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self._confirm()
+        elif event.key() == Qt.Key_Escape:
             self.close()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor(8, 10, 14, 92))
-        x, y = self._local(self._pos)
+        x, y = self._local(self._marker)
         pen = QPen(QColor(109, 139, 255, 210), 1)
         p.setPen(pen)
         p.drawLine(0, int(y), self.width(), int(y))
@@ -597,7 +640,7 @@ class PointPicker(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QRectF(x - 4, y - 4, 8, 8))
 
-        txt = f"{self._pos[0]}, {self._pos[1]}   {self._hint}"
+        txt = f"{self._marker[0]}, {self._marker[1]}   {self._hint}"
         f = QFont()
         f.setPointSize(10)
         p.setFont(f)

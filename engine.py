@@ -250,7 +250,7 @@ class RunConfig:
     background: bool = False
     target_hwnd: int = 0
     use_child: bool = True
-    coord_space: str = "screen"      # screen / window / scale（窗口缩放自适应）
+    coord_space: str = "auto"        # auto / screen / window / scale
     scale_ref_w: int = 0              # scale 模式：录制时窗口客户区尺寸
     scale_ref_h: int = 0
     follow_cursor: bool = False
@@ -265,16 +265,28 @@ class RunConfig:
 
 # ================================================================ 条件判断
 
+def coord_mode(cfg: RunConfig) -> str:
+    """auto = 有绑定窗口就用客户区，有基准尺寸就自动缩放；没窗口退回屏幕坐标。"""
+    if cfg.coord_space == "auto":
+        if not cfg.target_hwnd:
+            return "screen"
+        if cfg.scale_ref_w and cfg.scale_ref_h:
+            return "scale"
+        return "window"
+    return cfg.coord_space
+
+
 def _cond_coords(a: Action, cfg: RunConfig) -> tuple[int, int, int, int]:
     x1, y1, x2, y2 = a.cond_x, a.cond_y, a.cond_x2, a.cond_y2
-    if cfg.coord_space == "scale" and cfg.target_hwnd and cfg.scale_ref_w and cfg.scale_ref_h:
+    mode = coord_mode(cfg)
+    if mode == "scale" and cfg.target_hwnd and cfg.scale_ref_w and cfg.scale_ref_h:
         cw, ch = winapi.client_rect_size(cfg.target_hwnd)
         x1 = int(round(x1 * cw / cfg.scale_ref_w)); y1 = int(round(y1 * ch / cfg.scale_ref_h))
         x2 = int(round(x2 * cw / cfg.scale_ref_w)); y2 = int(round(y2 * ch / cfg.scale_ref_h))
         tx1, ty1 = winapi.client_to_screen(cfg.target_hwnd, x1, y1)
         tx2, ty2 = winapi.client_to_screen(cfg.target_hwnd, x2, y2)
         return tx1, ty1, tx2, ty2
-    if cfg.coord_space == "window" and cfg.target_hwnd:
+    if mode == "window" and cfg.target_hwnd:
         tx1, ty1 = winapi.client_to_screen(cfg.target_hwnd, x1, y1)
         tx2, ty2 = winapi.client_to_screen(cfg.target_hwnd, x2, y2)
         return tx1, ty1, tx2, ty2
@@ -284,6 +296,7 @@ def _cond_coords(a: Action, cfg: RunConfig) -> tuple[int, int, int, int]:
 def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
     if a.cond == "none":
         return True, ""
+    mode = coord_mode(cfg)
     if a.cond == "color":
         x1, y1, x2, y2 = _cond_coords(a, cfg)
         if x2 <= x1 and y2 <= y1:
@@ -292,9 +305,9 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
         hit = winapi.find_color(x1, y1, x2, y2, a.cond_color, a.cond_tol)
         if hit:
             hx, hy = hit
-            if cfg.coord_space in ("window", "scale") and cfg.target_hwnd:
+            if mode in ("window", "scale") and cfg.target_hwnd:
                 hx, hy = winapi.screen_to_client(cfg.target_hwnd, hx, hy)
-                if cfg.coord_space == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
+                if mode == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
                     cw, ch = winapi.client_rect_size(cfg.target_hwnd)
                     hx = int(round(hx * cfg.scale_ref_w / cw))
                     hy = int(round(hy * cfg.scale_ref_h / ch))
@@ -317,9 +330,9 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
         if hit is None:
             return False, f"区域内没找到模板（阈值 {a.cond_threshold}%）"
         hx, hy, _score = hit
-        if cfg.coord_space in ("window", "scale") and cfg.target_hwnd:
+        if mode in ("window", "scale") and cfg.target_hwnd:
             hx, hy = winapi.screen_to_client(cfg.target_hwnd, hx, hy)
-            if cfg.coord_space == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
+            if mode == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
                 cw, ch = winapi.client_rect_size(cfg.target_hwnd)
                 hx = int(round(hx * cfg.scale_ref_w / cw))
                 hy = int(round(hy * cfg.scale_ref_h / ch))
@@ -352,9 +365,9 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
                 ok = target in text
             if ok:
                 hx, hy = cx, cy
-                if cfg.coord_space in ("window", "scale") and cfg.target_hwnd:
+                if mode in ("window", "scale") and cfg.target_hwnd:
                     hx, hy = winapi.screen_to_client(cfg.target_hwnd, hx, hy)
-                    if cfg.coord_space == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
+                    if mode == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
                         cw, ch = winapi.client_rect_size(cfg.target_hwnd)
                         hx = int(round(hx * cfg.scale_ref_w / cw))
                         hy = int(round(hy * cfg.scale_ref_h / ch))
@@ -428,7 +441,7 @@ class MacroRunner(QThread):
         if a.use_hit_point and (a.cond_hit_x or a.cond_hit_y):
             x = a.cond_hit_x + a.hit_offset_x
             y = a.cond_hit_y + a.hit_offset_y
-        elif self.cfg.coord_space == "scale" and self.cfg.target_hwnd:
+        elif coord_mode(self.cfg) == "scale" and self.cfg.target_hwnd:
             cw, ch = winapi.client_rect_size(self.cfg.target_hwnd)
             if self.cfg.scale_ref_w > 0 and self.cfg.scale_ref_h > 0:
                 x = int(round(x * cw / self.cfg.scale_ref_w))
@@ -452,6 +465,7 @@ class MacroRunner(QThread):
         cfg = self.cfg
         bg = cfg.background
         target = cfg.target_hwnd
+        mode = coord_mode(cfg)
 
         if a.kind == "loop":
             n = max(1, a.count)
@@ -493,8 +507,8 @@ class MacroRunner(QThread):
                 if self._stop.is_set():
                     return False
                 if bg:
-                    if cfg.coord_space == "window" and target and not self._bounds_warned:
-                        cw, ch = winapi.client_rect(target)[2], winapi.client_rect(target)[3]
+                    if mode in ("window", "scale") and target and not self._bounds_warned:
+                        cw, ch = winapi.client_rect_size(target)
                         if x < 0 or y < 0 or x >= cw or y >= ch:
                             self._bounds_warned = True
                             self.state.emit(f"坐标 {x},{y} 超出目标窗口客户区 {cw}×{ch}，点击可能无效")
@@ -502,11 +516,13 @@ class MacroRunner(QThread):
                         if not self.window_lost:
                             self.window_lost = True
                             self.state.emit("目标窗口已关闭！请重新绑定，任务仍在继续投递")
-                    if cfg.coord_space == "scale" and target:
+                    if mode == "scale" and target:
                         ok_click = winapi.background_client_click_scaled(
-                            target, x, y, cfg.scale_ref_w, cfg.scale_ref_h, a.button)
-                    elif cfg.coord_space == "window" and target:
-                        ok_click = winapi.background_client_click(target, x, y, a.button)
+                            target, x, y, cfg.scale_ref_w, cfg.scale_ref_h, a.button,
+                            cfg.use_child)
+                    elif mode == "window" and target:
+                        ok_click = winapi.background_client_click(
+                            target, x, y, a.button, cfg.use_child)
                     else:
                         ok_click = winapi.background_click(x, y, a.button, target, cfg.use_child)
                     if not ok_click:
@@ -555,12 +571,16 @@ class MacroRunner(QThread):
         elif a.kind == "delay":
             if not self._sleep(max(0, a.wait_ms)):
                 return False
+            self.steps += 1
             self._emit(self._cur_loop, self._cur_idx, 1)
 
         elif a.kind == "move":
             x, y = self._point(a)
             if bg:
-                pass
+                if target:
+                    if mode == "screen":
+                        x, y = winapi.screen_to_client(target, x, y)
+                    winapi.background_client_move(target, x, y, cfg.use_child)
             elif a.smooth:
                 cx, cy = winapi.cursor_pos()
                 steps = 24
@@ -576,13 +596,15 @@ class MacroRunner(QThread):
         elif a.kind == "wheel":
             x, y = self._point(a)
             if bg:
-                if cfg.coord_space == "scale" and target:
+                if mode == "scale" and target:
                     cw, ch = winapi.client_rect_size(target)
                     sx = int(round(x * cw / max(1, cfg.scale_ref_w)))
                     sy = int(round(y * ch / max(1, cfg.scale_ref_h)))
-                    ok_wheel = winapi.background_client_wheel(target, sx, sy, a.wheel_amount, a.wheel_dir)
-                elif cfg.coord_space == "window" and target:
-                    ok_wheel = winapi.background_client_wheel(target, x, y, a.wheel_amount, a.wheel_dir)
+                    ok_wheel = winapi.background_client_wheel(
+                        target, sx, sy, a.wheel_amount, a.wheel_dir, cfg.use_child)
+                elif mode == "window" and target:
+                    ok_wheel = winapi.background_client_wheel(
+                        target, x, y, a.wheel_amount, a.wheel_dir, cfg.use_child)
                 else:
                     ok_wheel = winapi.background_wheel(x, y, a.wheel_amount, a.wheel_dir, target, cfg.use_child)
                 if not ok_wheel:
@@ -595,8 +617,17 @@ class MacroRunner(QThread):
         elif a.kind == "drag":
             x, y = self._point(a)
             if bg:
-                winapi.background_click(x, y, a.button, target, cfg.use_child)
-                winapi.background_click(a.x2, a.y2, a.button, target, cfg.use_child)
+                if target:
+                    x2, y2 = a.x2, a.y2
+                    if mode == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
+                        cw, ch = winapi.client_rect_size(target)
+                        x2 = int(round(x2 * cw / cfg.scale_ref_w))
+                        y2 = int(round(y2 * ch / cfg.scale_ref_h))
+                    elif mode == "screen":
+                        x, y = winapi.screen_to_client(target, x, y)
+                        x2, y2 = winapi.screen_to_client(target, x2, y2)
+                    winapi.background_client_drag(target, x, y, x2, y2, a.drag_ms,
+                                                  a.button, cfg.use_child)
             else:
                 winapi.foreground_drag(x, y, a.x2, a.y2, a.drag_ms, a.button)
             self.steps += 1
@@ -625,6 +656,7 @@ class MacroRunner(QThread):
                 order = list(range(len(self.actions)))
                 if cfg.order == "random":
                     random.shuffle(order)
+                aborted = False
                 for idx in order:
                     if self._stop.is_set():
                         break
@@ -632,8 +664,9 @@ class MacroRunner(QThread):
                     self._cur_loop, self._cur_idx = loop, idx
                     self._emit(loop, idx, 0, force=True)
                     if not self._do(a):
+                        aborted = True
                         break
-                if self._stop.is_set():
+                if aborted or self._stop.is_set():
                     break
                 if cfg.loops and loop >= cfg.loops:
                     break
@@ -729,31 +762,7 @@ class ParallelRunner(QObject):
 
 
 def run_once(a: Action, cfg: RunConfig) -> None:
-    """试运行单步。"""
-    bg = cfg.background
-    target = cfg.target_hwnd
-    if a.kind == "click":
-        if bg:
-            winapi.background_click(a.x, a.y, a.button, target, cfg.use_child)
-        else:
-            winapi.foreground_click(a.x, a.y, a.button, a.hold_ms)
-    elif a.kind == "key":
-        for combo in [c.strip() for c in a.keys.split(",") if c.strip()]:
-            if bg:
-                winapi.background_key(combo, a.key_hold_ms, target, a.key_mode)
-            else:
-                winapi.foreground_key(combo, a.key_hold_ms, a.key_mode)
-    elif a.kind == "text":
-        if bg:
-            winapi.background_text(a.text, target, a.text_interval_ms)
-        else:
-            winapi.foreground_text(a.text, a.text_interval_ms)
-    elif a.kind == "move":
-        winapi.move_to(a.x, a.y)
-    elif a.kind == "wheel":
-        if bg:
-            winapi.background_wheel(a.x, a.y, a.wheel_amount, a.wheel_dir, target, cfg.use_child)
-        else:
-            winapi.foreground_wheel(a.x, a.y, a.wheel_amount, a.wheel_dir)
-    elif a.kind == "drag":
-        winapi.foreground_drag(a.x, a.y, a.x2, a.y2, a.drag_ms, a.button)
+    """试运行单步，走和正式执行完全相同的坐标/条件/后台分支。"""
+    runner = MacroRunner([a], cfg)
+    runner._cur_loop, runner._cur_idx = 1, 0
+    runner._do(a)

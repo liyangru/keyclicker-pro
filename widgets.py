@@ -372,6 +372,7 @@ class WindowPicker(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setCursor(Qt.CrossCursor)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
         self._info: dict = {}
         self._pos = (0, 0)
         rect = QApplication.primaryScreen().virtualGeometry()
@@ -519,6 +520,7 @@ class RegionPicker(QWidget):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setCursor(Qt.CrossCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
         self._start = None
         self._cur = None
         self._dragging = False
@@ -533,6 +535,11 @@ class RegionPicker(QWidget):
     def closeEvent(self, event):
         self.closed.emit()
         super().closeEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.activateWindow()
+        self.setFocus(Qt.ActiveWindowFocusReason)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -634,7 +641,8 @@ class PointPicker(QWidget):
     # ------------------------------------------------------------ 坐标
     def marker_global(self) -> tuple[int, int]:
         x, y, w, h = winapi.window_rect(int(self.winId()))
-        return x + self.MARKER_X, y + h // 2
+        dpr = self.devicePixelRatioF() or 1.0
+        return x + int(round(self.MARKER_X * dpr)), y + h // 2
 
     def _update_label(self) -> None:
         x, y = self.marker_global()

@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.5"
+APP_VER = "6.6"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -330,15 +330,22 @@ class MainWindow(QMainWindow):
         if not path.exists() and LEGACY_CONFIG.exists():
             try:
                 data = json.loads(LEGACY_CONFIG.read_text(encoding="utf-8"))
-                acts = [Action.from_dict(d) for d in data.get("actions", [])]
+                raw_acts = data.get("actions")
+                if not isinstance(raw_acts, list):
+                    raw_acts = []
+                acts = [Action.from_dict(d) for d in raw_acts if isinstance(d, dict)]
                 cfg = RunConfig()
-                for k, v in (data.get("config") or {}).items():
+                raw_cfg = data.get("config")
+                if not isinstance(raw_cfg, dict):
+                    raw_cfg = {}
+                for k, v in raw_cfg.items():
                     if hasattr(cfg, k):
                         setattr(cfg, k, v)
                 if cfg.coord_space == "screen":
                     cfg.coord_space = "auto"
                 self.cfg = cfg
-                self.groups = [TaskGroup(name="任务组 1", actions=acts)]
+                self.groups = [TaskGroup(name="任务组 1", actions=acts,
+                                         target_hwnd=int(getattr(cfg, "target_hwnd", 0) or 0))]
                 self.profile_name = name
                 if hasattr(self, "gm_btn"):
                     self._game_load()
@@ -1993,19 +2000,33 @@ class MainWindow(QMainWindow):
         if not (0 <= self.current < len(self._flat)) or self.region_picker is not None:
             return
         self._region_target = target
+        self._region_mode = self.mode
+        self._region_action = self._flat[self.current][0]
         self.hide()
         QTimer.singleShot(180, self._show_region_picker)
 
     def _show_region_picker(self) -> None:
+        if (self.mode != getattr(self, "_region_mode", self.mode)
+                or not (0 <= self.current < len(self._flat))
+                or self._flat[self.current][0] is not getattr(self, "_region_action", None)):
+            self._region_action = None
+            self.show()
+            return
         self.region_picker = RegionPicker()
         self.region_picker.picked.connect(self._on_region_picked)
         self.region_picker.closed.connect(self._on_region_closed)
         self.region_picker.show()
 
     def _on_region_picked(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        if not (0 <= self.current < len(self._flat)):
+        target_action = getattr(self, "_region_action", None)
+        if (not (0 <= self.current < len(self._flat))
+                or (target_action is not None
+                    and self._flat[self.current][0] is not target_action)):
+            self._region_action = None
+            self.show()
             return
         a = self._flat[self.current][0]
+        self._region_action = None
         target = getattr(self, "_region_target", "color")
         w, h = max(2, x2 - x1 + 1), max(2, y2 - y1 + 1)
         rx1, ry1 = self._recorded_point(x1, y1)
@@ -2036,6 +2057,7 @@ class MainWindow(QMainWindow):
         if self.region_picker is not None:
             self.region_picker.deleteLater()
             self.region_picker = None
+        self._region_action = None
         self.show()
         self.raise_()
         self.activateWindow()
@@ -2243,7 +2265,8 @@ class MainWindow(QMainWindow):
         self.btn_del.setEnabled(self.current >= 0)
 
     # ================================================================ 坐标拾取
-    def _pick_delayed(self, setter, guard_action: bool = True) -> None:
+    def _pick_delayed(self, setter, guard_action: bool = True,
+                      force_screen: bool = False) -> None:
         """悬浮标志拾取：拖动十字到目标位置，确定后按当前任务组坐标模式换算。"""
         if self.picker is not None:
             self.picker.close()
@@ -2262,11 +2285,14 @@ class MainWindow(QMainWindow):
                 self.picker = None
                 return
             mode = "屏幕"
-            target = (self.group.target_hwnd if self.group else 0) or self.cfg.target_hwnd
-            cm = self.cfg.coord_space
-            if cm == "auto":
-                cm = "scale" if target and self.cfg.scale_ref_w and self.cfg.scale_ref_h else (
-                    "window" if target else "screen")
+            target = 0
+            cm = "screen"
+            if not force_screen:
+                target = self.group.target_hwnd if self.group else 0
+                cm = self.cfg.coord_space
+                if cm == "auto":
+                    cm = "scale" if target and self.cfg.scale_ref_w and self.cfg.scale_ref_h else (
+                        "window" if target else "screen")
             if cm in ("window", "scale") and target:
                 x, y = winapi.screen_to_client(target, x, y)
                 mode = "窗口"
@@ -2358,6 +2384,8 @@ class MainWindow(QMainWindow):
         title = info.get("title", "")
         if getattr(self, "_game_pick", False):
             self._game_pick = False
+            if not self.game_cfg:
+                self._game_load()
             if self.game_cfg:
                 self.game_cfg.target_hwnd = hwnd
                 self.cfg.game = self.game_cfg.__dict__.copy()
@@ -2823,7 +2851,8 @@ class MainWindow(QMainWindow):
             elif self.mode == "simple":
                 self._pick_delayed(lambda x, y: (
                     self.sp_mode.set_value("fixed"),
-                    self.sp_x.setValue(x), self.sp_y.setValue(y)), guard_action=False)
+                    self.sp_x.setValue(x), self.sp_y.setValue(y)),
+                    guard_action=False, force_screen=True)
         elif hid == HK_STOP:
             # F8 是急停：不管当前在哪个页面，所有正在跑的都停
             if self.simple_runner and self.simple_runner.isRunning():
@@ -3023,7 +3052,7 @@ class MainWindow(QMainWindow):
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(lambda: self._pick_delayed(
             lambda x, y: (self.sp_x.setValue(x), self.sp_y.setValue(y)),
-            guard_action=False))
+            guard_action=False, force_screen=True))
         box.addWidget(btn)
         row.addWidget(make_field("坐标  X / Y", bw), 1)
         lay.addLayout(row)
@@ -3405,7 +3434,8 @@ class MainWindow(QMainWindow):
 
     def _game_load(self) -> None:
         allowed = set(gamemod.GameConfig().__dict__.keys())
-        raw = {k: v for k, v in (self.cfg.game or {}).items() if k in allowed}
+        game_raw = self.cfg.game if isinstance(self.cfg.game, dict) else {}
+        raw = {k: v for k, v in game_raw.items() if k in allowed}
         g = gamemod.GameConfig.from_dict(raw)
         self.game_cfg = g
         self.gm_btn.set_value(g.rapid_button, emit=False)
@@ -3456,7 +3486,7 @@ class MainWindow(QMainWindow):
             map_x2=self.gm_x2.text().strip(),
             macro_x1=list(self.game_cfg.macro_x1 or []) if self.game_cfg else [],
             macro_x2=list(self.game_cfg.macro_x2 or []) if self.game_cfg else [],
-            rapid_hotkey=self.gm_hk_edit.text().strip() or "F9",
+            rapid_hotkey=self.gm_hk_edit.text().strip(),
             rapid_trigger_mouse=self.gm_mouse_trigger.value(),
             target_hwnd=self.game_cfg.target_hwnd if self.game_cfg else 0,
         )
@@ -3468,7 +3498,8 @@ class MainWindow(QMainWindow):
             return "无宏 · 点「录制宏」可绑定一段操作"
         names = {"click": "点击", "key": "按键", "text": "文本", "delay": "等待",
                  "wheel": "滚轮", "drag": "拖拽"}
-        parts = [names.get(a.get("kind"), "动作") for a in actions[:6]]
+        parts = [names.get(a.get("kind"), "动作") if isinstance(a, dict) else "动作"
+                 for a in actions[:6]]
         return f"宏 · {len(actions)} 步：{' → '.join(parts)}"
 
     def _game_record_macro(self, side: str) -> None:
@@ -3512,6 +3543,8 @@ class MainWindow(QMainWindow):
                     n, d = payload
                 acts.append({"kind": "wheel", "x": x, "y": y, "wheel_amount": n,
                              "wheel_dir": d, "delay_after_ms": delay})
+        if not self.game_cfg:
+            self._game_load()
         if side == "x1":
             self.game_cfg.macro_x1 = acts
             self.gm_macro1_lbl.setText(self._macro_summary(acts))
@@ -3548,9 +3581,9 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "gm_hk_state"):
             return
         on = bool(self.game_cfg and self.game_cfg.rapid_enabled)
-        key = (self.gm_hk_edit.text().strip() or "F9") if hasattr(self, "gm_hk_edit") else "F9"
+        key = self.gm_hk_edit.text().strip() if hasattr(self, "gm_hk_edit") else ""
         mouse = self.gm_mouse_trigger.value() if hasattr(self, "gm_mouse_trigger") else ""
-        label = f"{gamemod.BTN_NAMES.get(mouse, '鼠标键')}" if mouse else key
+        label = f"{gamemod.BTN_NAMES.get(mouse, '鼠标键')}" if mouse else (key or "未设置热键")
         full = f"{label} · {'开' if on else '关'}"
         fm = QFontMetrics(self.gm_hk_state.font())
         self.gm_hk_state.setText(fm.elidedText(full, Qt.ElideMiddle, 118))
@@ -3843,10 +3876,13 @@ class MainWindow(QMainWindow):
 
     def _game_check(self) -> None:
         if self.game_engine and self.game_engine.error:
-            self.gm_status.setText(self.game_engine.error)
-            self.gm_status.setToolTip(self.game_engine.error)
-            self.gm_status.setStyleSheet(f"color:{theme.COLORS['danger']};")
+            err = self.game_engine.error
             self._game_stop()
+            self.gm_status.setText(f"启动失败：{err}")
+            self.gm_status.setToolTip(err)
+            self.gm_status.setStyleSheet(f"color:{theme.COLORS['danger']};")
+            self._log(f"游戏引擎启动失败：{err}", theme.COLORS["danger"])
+            self._toast("游戏引擎启动失败，详见日志", theme.COLORS["danger"])
 
     def _game_stop(self) -> None:
         if self.game_engine:

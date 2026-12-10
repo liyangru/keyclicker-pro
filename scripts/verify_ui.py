@@ -46,6 +46,15 @@ def main_check() -> int:
     results.append(("方案保存/加载", ok))
     (main.PROFILE_DIR / "_ui_audit.json").unlink(missing_ok=True)
 
+    # 2b. 简单模式拾取必须强制屏幕坐标（即使宏任务组绑了窗口）
+    w.groups[0].target_hwnd = int(w.winId())
+    w.cfg.scale_ref_w, w.cfg.scale_ref_h = 800, 600
+    w._pick_delayed(lambda x, y: (w.sp_x.setValue(x), w.sp_y.setValue(y)),
+                    guard_action=False, force_screen=True)
+    w.picker.picked.emit(111, 222)
+    results.append(("简单模式拾取用屏幕坐标", (w.sp_x.value(), w.sp_y.value()) == (111, 222)))
+    w.groups[0].target_hwnd = 0
+
     # 3. 条件停止必须终止无限循环
     stop_action = engine.Action(kind="delay", wait_ms=10, cond="window",
                                 cond_title="___no_such_window___", cond_fail="stop")

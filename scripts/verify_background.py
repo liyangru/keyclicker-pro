@@ -17,6 +17,7 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 import engine
+import widgets
 import winapi
 
 
@@ -133,10 +134,27 @@ def main() -> int:
         for k, v in checks.items():
             print(f"  {'PASS' if v else 'FAIL'}  {k}")
         result["ok"] = all(checks.values())
-        if result["ok"]:
-            test_infinite()
-        else:
-            app.quit()
+        test_picker()
+
+    def test_picker():
+        rect = winapi.window_rect(hwnd)
+        picker = widgets.PointPicker()
+        picker.move(rect[0] + rect[2] // 2 - picker.MARKER_X,
+                    rect[1] + rect[3] // 2 - picker.height() // 2)
+        picker.show()
+        app.processEvents()
+        mx, my = picker.marker_global()
+        ok = (rect[0] <= mx < rect[0] + rect[2]
+              and rect[1] <= my < rect[1] + rect[3])
+        cx, cy = winapi.screen_to_client(hwnd, mx, my)
+        cw, ch = winapi.client_rect_size(hwnd)
+        ok_client = 0 <= cx < cw and 0 <= cy < ch
+        print(f"[拾取] 目标窗口={rect} 悬浮标志={mx},{my} 客户区坐标={cx},{cy}")
+        print(f"  {'PASS' if ok else 'FAIL'}  悬浮标志坐标落在目标窗口内")
+        print(f"  {'PASS' if ok_client else 'FAIL'}  屏幕坐标可正确换算为客户区坐标")
+        picker.close()
+        result["ok"] = result["ok"] and ok and ok_client
+        test_infinite()
 
     def test_infinite():
         print("[循环] 测试 loops=0 无限循环…")

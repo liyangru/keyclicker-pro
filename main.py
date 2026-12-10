@@ -77,7 +77,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.1"
+APP_VER = "6.2"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -287,6 +287,7 @@ class MainWindow(QMainWindow):
         self._select(0 if self.actions else -1)
         self._update_target_card()
         self._update_coord_button()
+        self.tg_child.setChecked(self.cfg.use_child)
         self.tg_infinite.setChecked(self.cfg.loops == 0)
         self._apply_theme(self.cfg.theme)
 
@@ -550,6 +551,17 @@ class MainWindow(QMainWindow):
         bg_lab.setObjectName("Muted")
         bg_box.addWidget(bg_lab)
         lay.addLayout(bg_box)
+
+        self.tg_child = ToggleSwitch(self.cfg.use_child)
+        self.tg_child.setToolTip("后台点击是否投给子控件。标准输入框开；游戏/自绘界面点击无效时关掉试")
+        self.tg_child.toggled.connect(self._on_child_toggled)
+        child_box = QHBoxLayout()
+        child_box.setSpacing(6)
+        child_box.addWidget(self.tg_child)
+        child_lab = QLabel("子控件")
+        child_lab.setObjectName("Muted")
+        child_box.addWidget(child_lab)
+        lay.addLayout(child_box)
 
         b = QPushButton("设置")
         b.setObjectName("Ghost")
@@ -2240,6 +2252,11 @@ class MainWindow(QMainWindow):
         self.cfg.background = on
         self._save_timer.start()
 
+    def _on_child_toggled(self, on: bool) -> None:
+        self.cfg.use_child = on
+        self._log(f"后台点击目标：{'子控件优先' if on else '顶层窗口'}", theme.COLORS["muted"])
+        self._save_timer.start()
+
     def _on_infinite_toggled(self, on: bool) -> None:
         if on:
             self.cfg.loops = 0
@@ -2471,7 +2488,8 @@ class MainWindow(QMainWindow):
         color = theme.COLORS["ok"] if ok else theme.COLORS["warn"]
         self._log(msg, color)
         if self.runner and self.runner.bg_failures:
-            self._log(f"后台消息有 {self.runner.bg_failures} 次未投递成功", theme.COLORS["danger"])
+            self._log(f"后台消息有 {self.runner.bg_failures} 次未投递成功；"
+                      f"可试关掉顶部「子控件」或切前台模式", theme.COLORS["danger"])
         if self.runner and self.runner.window_lost:
             self._log("警告：运行期间目标窗口消失，点击可能全部无效", theme.COLORS["danger"])
             self._toast("目标窗口已关闭，请重新绑定", theme.COLORS["danger"])
@@ -2622,6 +2640,7 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.cfg, self)
         if dlg.exec() == QDialog.Accepted:
             self.tg_bg.setChecked(self.cfg.background)
+            self.tg_child.setChecked(self.cfg.use_child)
             self.tg_infinite.setChecked(self.cfg.loops == 0)
             self._update_coord_button()
             self._log("执行设置已更新", theme.COLORS["accent"])
@@ -2651,8 +2670,9 @@ class MainWindow(QMainWindow):
         target_hwnd = (self.group.target_hwnd if self.group else 0) or self.cfg.target_hwnd
         if target_hwnd:
             info = winapi.window_info(target_hwnd)
+            mode = "子控件优先" if self.cfg.use_child else "顶层窗口"
             rows.append(("后台目标", bool(info),
-                         f"{info['title']} [{info['cls']}]" if info else "窗口已关闭"))
+                         f"{info['title']} [{info['cls']}] · {mode}" if info else "窗口已关闭"))
         else:
             rows.append(("后台目标", None, "当前任务组未绑定窗口"))
 
@@ -2904,12 +2924,18 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         self.gm_status = QLabel("未启动")
         self.gm_status.setObjectName("Muted")
+        self.gm_fire = QPushButton("连发：关")
+        self.gm_fire.setObjectName("Mini")
+        self.gm_fire.setCursor(Qt.PointingHandCursor)
+        self.gm_fire.setToolTip("手动切换连发，不用记热键")
+        self.gm_fire.clicked.connect(self._game_toggle_rapid)
         self.gm_start = QPushButton("▶  启动")
         self.gm_start.setObjectName("Primary")
         self.gm_start.setMinimumWidth(130)
         self.gm_start.setCursor(Qt.PointingHandCursor)
         self.gm_start.clicked.connect(self._game_toggle)
         head.addWidget(self.gm_status)
+        head.addWidget(self.gm_fire)
         head.addWidget(self.gm_start)
         lay.addLayout(head)
         lay.addWidget(Divider())
@@ -3013,6 +3039,17 @@ class MainWindow(QMainWindow):
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, p=points: (self._game_set_curve(p), self._draw_curve()))
             curve_head.addWidget(b)
+        reset = QPushButton("重置")
+        reset.setObjectName("Mini")
+        reset.setCursor(Qt.PointingHandCursor)
+        reset.setToolTip("恢复直线曲线并清零曲线时长")
+        reset.clicked.connect(self._game_reset_curve)
+        curve_head.addWidget(reset)
+        self.curve_toggle = QPushButton("收起")
+        self.curve_toggle.setObjectName("Mini")
+        self.curve_toggle.setCursor(Qt.PointingHandCursor)
+        self.curve_toggle.clicked.connect(self._game_toggle_curve)
+        curve_head.addWidget(self.curve_toggle)
         curve_head.addStretch(1)
         lay.addLayout(curve_head)
 
@@ -3021,8 +3058,12 @@ class MainWindow(QMainWindow):
         self.curve_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.curve_view.setFixedHeight(112)
         self.curve_view.setCursor(Qt.PointingHandCursor)
-        self.curve_view.setToolTip("点击添加节点；右键删除最近的节点")
-        self.curve_view.mousePressEvent = self._curve_click
+        self.curve_view.setMouseTracking(True)
+        self.curve_view.setToolTip("拖动节点调整曲线；空白处点击添加节点；右键删除最近节点")
+        self._curve_drag_idx = -1
+        self.curve_view.mousePressEvent = self._curve_press
+        self.curve_view.mouseMoveEvent = self._curve_move
+        self.curve_view.mouseReleaseEvent = self._curve_release
         self.curve_view.contextMenuEvent = self._curve_ctx
         lay.addWidget(self.curve_view)
 
@@ -3251,6 +3292,11 @@ class MainWindow(QMainWindow):
             f"background:{'rgba(53,208,127,0.16)' if on else theme.CURRENT['badge']};"
             f"color:{theme.COLORS['ok'] if on else theme.CURRENT['badge_text']};"
             f"border-radius:9px;padding:3px 8px;font-weight:700;font-size:11px;")
+        if hasattr(self, "gm_fire"):
+            self.gm_fire.setText(f"连发：{'开' if on else '关'}")
+            self.gm_fire.setStyleSheet(
+                f"color:{theme.COLORS['ok'] if on else theme.CURRENT['badge_text']};"
+                f"font-weight:700;")
 
     def _game_on_rapid_toggled(self, _on=False) -> None:
         """旧的 toggle 回调保留兼容，实际开关在 GameEngine.on_toggle。"""
@@ -3345,6 +3391,17 @@ class MainWindow(QMainWindow):
             self.cfg.game = self.game_cfg.__dict__.copy()
             self._save_timer.start()
 
+    def _game_reset_curve(self) -> None:
+        self.gm_ramp.setValue(0)
+        self._game_set_curve([[0, 1], [1, 1]])
+        self._draw_curve()
+        self._toast("压枪曲线已重置")
+
+    def _game_toggle_curve(self) -> None:
+        show = not self.curve_view.isVisible()
+        self.curve_view.setVisible(show)
+        self.curve_toggle.setText("收起" if show else "展开")
+
     def _draw_curve(self) -> None:
         if not hasattr(self, "curve_view"):
             return
@@ -3388,21 +3445,78 @@ class MainWindow(QMainWindow):
         p.end()
         self.curve_view.setPixmap(pm)
 
-    def _curve_click(self, event) -> None:
+    def _curve_rect(self):
+        from PySide6.QtCore import QRectF
+        return QRectF(8, 8, max(20, self.curve_view.width() - 16),
+                      max(20, self.curve_view.height() - 28))
+
+    def _curve_pos(self, event) -> tuple[float, float]:
+        rect = self._curve_rect()
         pts = (self.game_cfg.recoil_curve if self.game_cfg else []) or []
-        rect = QRectF(8, 8, self.curve_view.width() - 16, self.curve_view.height() - 16)
-        x = min(1.0, max(0.0, (event.position().x() - rect.left()) / rect.width()))
         maxv = max(1.5, max((float(v) for _, v in pts), default=1.5))
-        yv = max(0.0, min(maxv, (rect.bottom() - event.position().y()) / rect.height() * maxv))
-        pts.append([round(float(x), 3), round(float(yv), 3)])
+        x = min(1.0, max(0.0, (event.position().x() - rect.left()) / rect.width()))
+        y = max(0.0, min(maxv, (rect.bottom() - event.position().y()) / rect.height() * maxv))
+        return round(float(x), 3), round(float(y), 3)
+
+    def _curve_hit(self, event) -> int:
+        rect = self._curve_rect()
+        pts = (self.game_cfg.recoil_curve if self.game_cfg else []) or []
+        maxv = max(1.5, max((float(v) for _, v in pts), default=1.5))
+        best, best_d = -1, 14.0 ** 2
+        for i, (tx, ty) in enumerate(pts):
+            x = rect.left() + rect.width() * float(tx)
+            y = rect.bottom() - rect.height() * (float(ty) / maxv)
+            d = (event.position().x() - x) ** 2 + (event.position().y() - y) ** 2
+            if d < best_d:
+                best, best_d = i, d
+        return best
+
+    def _curve_press(self, event) -> None:
+        if event.button() != Qt.LeftButton:
+            return
+        pts = [list(p) for p in ((self.game_cfg.recoil_curve if self.game_cfg else []) or [])]
+        if not pts:
+            pts = [[0.0, 1.0], [1.0, 1.0]]
+        idx = self._curve_hit(event)
+        if idx < 0:
+            x, y = self._curve_pos(event)
+            pts.append([x, y])
+            pts.sort(key=lambda p: p[0])
+            idx = next(i for i, p in enumerate(pts) if p[0] == x and p[1] == y)
+        self._curve_drag_idx = idx
         self._game_set_curve(pts)
         self._draw_curve()
 
-    def _curve_ctx(self, event) -> None:
-        pts = (self.game_cfg.recoil_curve if self.game_cfg else []) or []
-        if len(pts) <= 1:
+    def _curve_move(self, event) -> None:
+        if self._curve_drag_idx < 0 or not (event.buttons() & Qt.LeftButton):
             return
-        pts.pop()
+        pts = [list(p) for p in ((self.game_cfg.recoil_curve if self.game_cfg else []) or [])]
+        if not (0 <= self._curve_drag_idx < len(pts)):
+            return
+        x, y = self._curve_pos(event)
+        i = self._curve_drag_idx
+        lo = pts[i - 1][0] + 0.005 if i > 0 else 0.0
+        hi = pts[i + 1][0] - 0.005 if i < len(pts) - 1 else 1.0
+        pts[i] = [round(min(hi, max(lo, x)), 3), y]
+        self._game_set_curve(pts)
+        self._draw_curve()
+        self.curve_view.setToolTip(f"节点 {i + 1}: {pts[i][0]:.2f} · {pts[i][1]:.2f}x")
+
+    def _curve_release(self, event) -> None:
+        if self._curve_drag_idx >= 0:
+            self._curve_drag_idx = -1
+            self._save_timer.start()
+
+    def _curve_ctx(self, event) -> None:
+        pts = [list(p) for p in ((self.game_cfg.recoil_curve if self.game_cfg else []) or [])]
+        if len(pts) <= 2:
+            self._toast("至少保留两个节点", theme.COLORS["warn"])
+            return
+        idx = self._curve_hit(event)
+        if idx < 0:
+            return
+        pts.pop(idx)
+        self._curve_drag_idx = -1
         self._game_set_curve(pts)
         self._draw_curve()
 
@@ -3431,6 +3545,18 @@ class MainWindow(QMainWindow):
             self._game_stop()
             return
         self._game_start_engine()
+
+    def _game_toggle_rapid(self) -> None:
+        if not self.game_cfg:
+            return
+        if not (self.game_engine and self.game_engine.is_alive()):
+            self._toast("先点「启动」开启游戏引擎", theme.COLORS["warn"])
+            return
+        self.game_cfg.rapid_enabled = not self.game_cfg.rapid_enabled
+        self.cfg.game = self.game_cfg.__dict__.copy()
+        self._game_sync()
+        self._game_update_hotkey_state()
+        self._toast(f"连发：{'开' if self.game_cfg.rapid_enabled else '关'}")
 
     def _game_check(self) -> None:
         if self.game_engine and self.game_engine.error:

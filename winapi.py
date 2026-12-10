@@ -1073,6 +1073,11 @@ user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
 
 
+def window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    """公开的窗口屏幕矩形：(x, y, w, h)，物理像素。"""
+    return _window_rect(hwnd)
+
+
 def _window_rect(hwnd: int) -> tuple[int, int, int, int]:
     r = wt.RECT()
     if user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(r)):

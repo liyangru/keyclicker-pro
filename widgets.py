@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QDrag,
     QFont,
     QIcon,
@@ -200,6 +201,7 @@ class StepCard(QFrame):
         self.index = index
         self.depth = depth
         self._press = None
+        self._drop_mode = -1
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10 + min(depth, 4) * 14, 8, 12, 8)
@@ -276,8 +278,20 @@ class StepCard(QFrame):
         mime = QMimeData()
         mime.setData("kc/action", str(self.index).encode())
         drag.setMimeData(mime)
+        pix = self.grab()
+        if not pix.isNull():
+            drag.setPixmap(pix)
+            drag.setHotSpot(self._press)
         drag.exec(Qt.MoveAction)
         self._press = None
+        self._drop_mode = -1
+        self.update()
+
+    def _mode_at(self, y: float) -> int:
+        h = self.height()
+        if self.action_is_container and 0.3 * h < y < 0.7 * h:
+            return 2
+        return 1 if y > h * 0.5 else 0
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat("kc/action"):
@@ -285,7 +299,14 @@ class StepCard(QFrame):
 
     def dragMoveEvent(self, event):
         if event.mimeData().hasFormat("kc/action"):
+            self._drop_mode = self._mode_at(event.position().y())
+            self.update()
             event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event):
+        self._drop_mode = -1
+        self.update()
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
         if not event.mimeData().hasFormat("kc/action"):
@@ -294,14 +315,30 @@ class StepCard(QFrame):
             src = int(bytes(event.mimeData().data("kc/action")).decode())
         except Exception:
             return
-        y = event.position().y()
-        h = self.height()
-        if self.action_is_container and 0.3 * h < y < 0.7 * h:
-            mode = 2
-        else:
-            mode = 1 if y > h * 0.5 else 0
+        mode = self._mode_at(event.position().y())
+        self._drop_mode = -1
+        self.update()
         self.dropped.emit(src, self.index, mode)
         event.acceptProposedAction()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._drop_mode < 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        color = QColor(theme.CURRENT["accent"])
+        if self._drop_mode == 2:
+            p.setPen(QPen(color, 2, Qt.DashLine))
+            p.setBrush(QColor(color.red(), color.green(), color.blue(), 28))
+            p.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 8, 8)
+        else:
+            y = 1 if self._drop_mode == 0 else self.height() - 2
+            p.setPen(QPen(color, 3))
+            p.drawLine(8, y, self.width() - 8, y)
+            p.setBrush(color)
+            p.drawEllipse(QRectF(3, y - 3, 7, 7))
+        p.end()
 
 
 class WindowPicker(QWidget):
@@ -536,53 +573,62 @@ class RegionPicker(QWidget):
 
 
 class PointPicker(QWidget):
-    """全屏点选坐标：点击即取，右键/Esc 取消。比等 2.5 秒好用。"""
+    """悬浮坐标标志：拖动十字到目标位置，点确定取坐标。不遮挡全屏。"""
 
     picked = Signal(int, int)
     closed = Signal()
 
-    def __init__(self, hint: str = "拖动十字微调 · Enter 确认 · 右键/Esc 取消", parent=None):
+    MARKER_X = 34
+
+    def __init__(self, hint: str = "拖动十字到目标位置", parent=None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setCursor(Qt.CrossCursor)
+        self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+        self._drag = None
         self._hint = hint
-        self._pos = winapi.cursor_pos()
-        self._marker = self._pos
-        self._dragging = False
-        rect = QApplication.primaryScreen().virtualGeometry()
-        self.setGeometry(rect)
-        self._origin = (rect.x(), rect.y())
-        self._dpr = self.devicePixelRatioF() or 1.0
-        self._ok = QPushButton("确定", self)
-        self._ok.setObjectName("Primary")
-        self._ok.setFixedSize(76, 30)
-        self._ok.setFocusPolicy(Qt.NoFocus)
-        self._ok.clicked.connect(self._confirm)
-        self._place_ok()
+        self.setFixedSize(306, 66)
 
-    def _place_ok(self) -> None:
-        if not hasattr(self, "_ok"):
-            return
-        x, y = self._local(self._marker)
-        bx = min(max(10, x + 26), max(10, self.width() - 86))
-        by = min(max(10, y - 44), max(10, self.height() - 40))
-        self._ok.move(int(bx), int(by))
-        self._ok.show()
-        self._ok.raise_()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(64, 8, 10, 8)
+        lay.setSpacing(7)
+        self.lbl = QLabel("0, 0")
+        self.lbl.setObjectName("Badge")
+        self.lbl.setMinimumWidth(86)
+        btn_ok = QPushButton("确定")
+        btn_ok.setObjectName("Primary")
+        btn_ok.setFixedHeight(30)
+        btn_ok.setCursor(Qt.PointingHandCursor)
+        btn_ok.clicked.connect(self._confirm)
+        btn_cancel = QPushButton("取消")
+        btn_cancel.setObjectName("Mini")
+        btn_cancel.setFixedHeight(30)
+        btn_cancel.setCursor(Qt.PointingHandCursor)
+        btn_cancel.clicked.connect(self.close)
+        lay.addWidget(self.lbl, 1)
+        lay.addWidget(btn_ok)
+        lay.addWidget(btn_cancel)
 
-    def _local(self, pt) -> tuple[float, float]:
-        return ((pt[0] - self._origin[0]) / self._dpr,
-                (pt[1] - self._origin[1]) / self._dpr)
+        self._place_near_cursor()
 
-    def _confirm(self):
-        if self._marker:
-            self.picked.emit(self._marker[0], self._marker[1])
-        self.close()
+    # ------------------------------------------------------------ 坐标
+    def marker_global(self) -> tuple[int, int]:
+        x, y, w, h = winapi.window_rect(int(self.winId()))
+        return x + self.MARKER_X, y + h // 2
 
+    def _update_label(self) -> None:
+        x, y = self.marker_global()
+        self.lbl.setText(f"{x}, {y}")
+        self.setToolTip(f"{self._hint} · 当前 {x}, {y}")
+
+    def _place_near_cursor(self) -> None:
+        cur = QCursor.pos()
+        self.move(cur.x() - self.MARKER_X, cur.y() - self.height() // 2)
+
+    # ------------------------------------------------------------ 事件
     def showEvent(self, event):
         super().showEvent(event)
-        self._place_ok()
+        self._update_label()
         self.activateWindow()
         self.setFocus(Qt.ActiveWindowFocusReason)
 
@@ -590,34 +636,27 @@ class PointPicker(QWidget):
         self.closed.emit()
         super().closeEvent(event)
 
-    def mousePressEvent(self, event):
-        self._pos = winapi.cursor_pos()
-        if event.button() == Qt.LeftButton:
-            mx, my = self._local(self._marker)
-            cx, cy = self._local(self._pos)
-            if (mx - cx) ** 2 + (my - cy) ** 2 <= 26 ** 2:
-                self._dragging = True
-            else:
-                self._marker = self._pos
-            self._place_ok()
-            self.update()
-        elif event.button() == Qt.RightButton:
-            self.close()
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._update_label()
 
-    def mouseDoubleClickEvent(self, event):
+    def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self._confirm()
+            self._drag = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        self._pos = winapi.cursor_pos()
-        if self._dragging:
-            self._marker = self._pos
-            self._place_ok()
-        self.update()
+        if self._drag is not None and event.buttons() & Qt.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._dragging = False
+        self._drag = None
+        super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
@@ -625,32 +664,30 @@ class PointPicker(QWidget):
         elif event.key() == Qt.Key_Escape:
             self.close()
 
+    def _confirm(self) -> None:
+        x, y = self.marker_global()
+        self.picked.emit(x, y)
+        self.close()
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(8, 10, 14, 92))
-        x, y = self._local(self._marker)
-        pen = QPen(QColor(109, 139, 255, 210), 1)
-        p.setPen(pen)
-        p.drawLine(0, int(y), self.width(), int(y))
-        p.drawLine(int(x), 0, int(x), self.height())
-        p.setPen(QPen(QColor(109, 139, 255), 2))
-        p.setBrush(QColor(109, 139, 255, 40))
-        p.drawEllipse(QRectF(x - 11, y - 11, 22, 22))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QRectF(x - 4, y - 4, 8, 8))
+        # 只有右侧控制条有底色，十字周围保持透明，能看清目标
+        panel = QRectF(56, 4, self.width() - 62, self.height() - 8)
+        p.setPen(QPen(QColor(255, 255, 255, 40), 1))
+        p.setBrush(QColor(22, 25, 34, 238))
+        p.drawRoundedRect(panel, 10, 10)
 
-        txt = f"{self._marker[0]}, {self._marker[1]}   {self._hint}"
-        f = QFont()
-        f.setPointSize(10)
-        p.setFont(f)
-        tw = p.fontMetrics().horizontalAdvance(txt) + 24
-        th = 30
-        tx = min(max(10, x + 22), self.width() - tw - 10)
-        ty = min(max(10, y + 22), self.height() - th - 10)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(22, 25, 34, 242))
-        p.drawRoundedRect(QRectF(tx, ty, tw, th), 8, 8)
-        p.setPen(QColor(233, 236, 244))
-        p.drawText(QRectF(tx + 12, ty, tw - 24, th), Qt.AlignLeft | Qt.AlignVCenter, txt)
+        x, y = self.MARKER_X, self.height() / 2
+        p.setPen(QPen(QColor(0, 0, 0, 180), 4))
+        p.drawLine(0, y, x + 18, y)
+        p.drawLine(x, 4, x, self.height() - 4)
+        p.setPen(QPen(QColor(109, 139, 255), 1.6))
+        p.drawLine(0, y, x + 18, y)
+        p.drawLine(x, 4, x, self.height() - 4)
+        p.setBrush(QColor(109, 139, 255, 55))
+        p.drawEllipse(QRectF(x - 9, y - 9, 18, 18))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(x - 3, y - 3, 6, 6))
+
         p.end()

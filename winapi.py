@@ -544,8 +544,10 @@ def background_client_wheel(hwnd: int, cx: int, cy: int, notches: int,
                             direction: str = "down", use_child: bool = True) -> bool:
     if not is_window(hwnd):
         return False
+    # WM_MOUSEWHEEL 的 lParam 是屏幕坐标，必须用原始顶层客户区坐标换算
+    sx, sy = client_to_screen(hwnd, cx, cy)
     dst, cx, cy = _child_point(hwnd, cx, cy) if use_child else (hwnd, cx, cy)
-    lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    lp = ((sy & 0xFFFF) << 16) | (sx & 0xFFFF)
     delta = 120 if direction == "up" else -120
     wp = (delta & 0xFFFF) << 16
     for _ in range(max(1, notches)):
@@ -558,9 +560,8 @@ def background_wheel(x: int, y: int, notches: int, direction: str = "down",
     hwnd = resolve_target(x, y, target, use_child)
     if not hwnd:
         return False
-    pt = wt.POINT(x, y)
-    user32.ScreenToClient(wt.HWND(hwnd), ctypes.byref(pt))
-    lp = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+    # WM_MOUSEWHEEL 的 lParam 是屏幕坐标，不能转成客户区
+    lp = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
     delta = 120 if direction == "up" else -120
     wparam = (delta & 0xFFFF) << 16
     for _ in range(max(1, notches)):

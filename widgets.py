@@ -158,6 +158,25 @@ class ToggleSwitch(QAbstractButton):
 class DynamicStack(QStackedWidget):
     """高度只按当前页算，避免短页面被最长页面撑出大片空白。"""
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+
+    def _fit(self):
+        w = self.currentWidget()
+        if w is not None:
+            self.setFixedHeight(max(1, w.sizeHint().height()))
+
+    def addWidget(self, w):
+        idx = super().addWidget(w)
+        if self.currentIndex() == idx:
+            self._fit()
+        return idx
+
+    def setCurrentIndex(self, idx):
+        super().setCurrentIndex(idx)
+        self._fit()
+
     def sizeHint(self):
         w = self.currentWidget()
         return w.sizeHint() if w else super().sizeHint()

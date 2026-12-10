@@ -4,8 +4,8 @@ __pycache__/
 *.spec
 
 # 打包产物（体积大，不进仓库）
-build/
-dist/
+build*/
+dist*/
 *.ico
 installer/*.exe
 

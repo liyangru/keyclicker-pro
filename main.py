@@ -55,7 +55,6 @@ from engine import (
     RunConfig,
     TaskGroup,
     check_condition,
-    coord_mode,
     run_once,
 )
 from widgets import (
@@ -77,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.2"
+APP_VER = "6.3"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -1443,6 +1442,9 @@ class MainWindow(QMainWindow):
         self._rebuild_cards()
         self._select(0 if self.actions else -1)
         self._update_target_card()
+        if self.cfg.coord_space in ("auto", "scale") and self.groups[idx].target_hwnd:
+            self.cfg.scale_ref_w, self.cfg.scale_ref_h = winapi.client_rect_size(
+                self.groups[idx].target_hwnd)
         self._log(f"切换到「{self.groups[idx].name}」", theme.COLORS["muted"])
 
     def _group_menu(self, idx: int, pos) -> None:
@@ -1666,12 +1668,16 @@ class MainWindow(QMainWindow):
         if self._syncing or self.current < 0 or self.current >= len(self._flat):
             return
         a = self._flat[self.current][0]
-        a.x = self.c_x.value() if a.kind == "click" else (
-            self.m_x.value() if a.kind == "move" else self.g_x.value())
-        a.y = self.c_y.value() if a.kind == "click" else (
-            self.m_y.value() if a.kind == "move" else self.g_y.value())
-        a.button = self.c_btn.value() if a.kind == "click" else (
-            self.g_btn.value() if a.kind == "drag" else a.button)
+        if a.kind == "click":
+            a.x, a.y = self.c_x.value(), self.c_y.value()
+        elif a.kind == "move":
+            a.x, a.y = self.m_x.value(), self.m_y.value()
+        elif a.kind == "drag":
+            a.x, a.y = self.g_x.value(), self.g_y.value()
+        if a.kind == "click":
+            a.button = self.c_btn.value()
+        elif a.kind == "drag":
+            a.button = self.g_btn.value()
         if a.kind == "loop":
             a.count = max(1, self.l_count.value())
             a.interval_ms = max(0, self.l_interval.value())
@@ -2130,7 +2136,7 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 坐标拾取
     def _pick_delayed(self, setter) -> None:
-        """全屏点选：点一下立刻取坐标，不用等 2.5 秒。"""
+        """悬浮标志拾取：拖动十字到目标位置，确定后按当前任务组坐标模式换算。"""
         if self.picker is not None:
             self.picker.close()
             self.picker = None
@@ -2140,12 +2146,16 @@ class MainWindow(QMainWindow):
 
         def done(x: int, y: int) -> None:
             mode = "屏幕"
-            cm = coord_mode(self.cfg)
-            if cm in ("window", "scale") and self.group and self.group.target_hwnd:
-                x, y = winapi.screen_to_client(self.group.target_hwnd, x, y)
+            target = (self.group.target_hwnd if self.group else 0) or self.cfg.target_hwnd
+            cm = self.cfg.coord_space
+            if cm == "auto":
+                cm = "scale" if target and self.cfg.scale_ref_w and self.cfg.scale_ref_h else (
+                    "window" if target else "screen")
+            if cm in ("window", "scale") and target:
+                x, y = winapi.screen_to_client(target, x, y)
                 mode = "窗口"
                 if cm == "scale" and self.cfg.scale_ref_w and self.cfg.scale_ref_h:
-                    cw, ch = winapi.client_rect_size(self.group.target_hwnd)
+                    cw, ch = winapi.client_rect_size(target)
                     x = int(round(x * self.cfg.scale_ref_w / max(1, cw)))
                     y = int(round(y * self.cfg.scale_ref_h / max(1, ch)))
                     mode = "智能"
@@ -2926,6 +2936,8 @@ class MainWindow(QMainWindow):
         self.gm_status.setObjectName("Muted")
         self.gm_fire = QPushButton("连发：关")
         self.gm_fire.setObjectName("Mini")
+        self.gm_fire.setMinimumWidth(88)
+        self.gm_fire.setMinimumHeight(30)
         self.gm_fire.setCursor(Qt.PointingHandCursor)
         self.gm_fire.setToolTip("手动切换连发，不用记热键")
         self.gm_fire.clicked.connect(self._game_toggle_rapid)
@@ -2959,7 +2971,8 @@ class MainWindow(QMainWindow):
         self.gm_mouse_trigger.changed.connect(lambda _: self._game_on_hotkey_changed())
         self.gm_hk_state = QLabel("关")
         self.gm_hk_state.setAlignment(Qt.AlignCenter)
-        self.gm_hk_state.setFixedWidth(72)
+        self.gm_hk_state.setMinimumWidth(96)
+        self.gm_hk_state.setMaximumWidth(130)
         self.gm_hk_state.setObjectName("Badge")
         r1.addWidget(make_field("连发键盘热键", self.gm_hk_edit), 0)
         r1.addWidget(btn_hk, 0)
@@ -3192,12 +3205,12 @@ class MainWindow(QMainWindow):
             recoil_px=max(1, self.gm_px.value()),
             recoil_interval_ms=max(5, self.gm_recoil_ms.value()),
             recoil_random=self.gm_rand.isChecked(),
-            recoil_curve=list(self.game_cfg.recoil_curve) if self.game_cfg else [],
+            recoil_curve=list(self.game_cfg.recoil_curve or []) if self.game_cfg else [],
             recoil_ramp_ms=max(0, self.gm_ramp.value()),
             map_x1=self.gm_x1.text().strip(),
             map_x2=self.gm_x2.text().strip(),
-            macro_x1=list(self.game_cfg.macro_x1) if self.game_cfg else [],
-            macro_x2=list(self.game_cfg.macro_x2) if self.game_cfg else [],
+            macro_x1=list(self.game_cfg.macro_x1 or []) if self.game_cfg else [],
+            macro_x2=list(self.game_cfg.macro_x2 or []) if self.game_cfg else [],
             rapid_hotkey=self.gm_hk_edit.text().strip() or "F9",
             rapid_trigger_mouse=self.gm_mouse_trigger.value(),
             target_hwnd=self.game_cfg.target_hwnd if self.game_cfg else 0,
@@ -3369,8 +3382,11 @@ class MainWindow(QMainWindow):
                     theme.COLORS["ok"] if self.game_cfg.rapid_enabled else theme.COLORS["warn"])
 
     def _game_start_engine(self) -> None:
+        if not self.game_cfg:
+            self._game_load()
         self._game_sync()
         self.game_cfg.rapid_enabled = True
+        self.cfg.game = self.game_cfg.__dict__.copy()
         self.game_engine = gamemod.GameEngine(
             lambda: self.game_cfg,
             on_toggle=lambda on: QTimer.singleShot(
@@ -3398,7 +3414,7 @@ class MainWindow(QMainWindow):
         self._toast("压枪曲线已重置")
 
     def _game_toggle_curve(self) -> None:
-        show = not self.curve_view.isVisible()
+        show = self.curve_view.isHidden()
         self.curve_view.setVisible(show)
         self.curve_toggle.setText("收起" if show else "展开")
 

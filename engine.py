@@ -273,6 +273,9 @@ def coord_mode(cfg: RunConfig) -> str:
         if cfg.scale_ref_w and cfg.scale_ref_h:
             return "scale"
         return "window"
+    if cfg.coord_space == "scale" and (not cfg.target_hwnd
+                                      or not cfg.scale_ref_w or not cfg.scale_ref_h):
+        return "window" if cfg.target_hwnd else "screen"
     return cfg.coord_space
 
 
@@ -433,6 +436,18 @@ class MacroRunner(QThread):
             self._last_emit = now
             self.progress.emit(self.steps, loop, idx, rep)
 
+    def _screen_point(self, x: int, y: int) -> tuple[int, int]:
+        """把录制坐标统一换算成屏幕坐标，后续前台/后台都只认屏幕坐标。"""
+        mode = coord_mode(self.cfg)
+        if mode == "scale" and self.cfg.target_hwnd:
+            cw, ch = winapi.client_rect_size(self.cfg.target_hwnd)
+            if self.cfg.scale_ref_w > 0 and self.cfg.scale_ref_h > 0:
+                x = int(round(x * cw / self.cfg.scale_ref_w))
+                y = int(round(y * ch / self.cfg.scale_ref_h))
+        if mode in ("window", "scale") and self.cfg.target_hwnd:
+            x, y = winapi.client_to_screen(self.cfg.target_hwnd, x, y)
+        return x, y
+
     def _point(self, a: Action) -> tuple[int, int]:
         if self.cfg.follow_cursor and a.kind in ("click", "wheel", "drag"):
             return winapi.cursor_pos()
@@ -441,11 +456,7 @@ class MacroRunner(QThread):
         if a.use_hit_point and (a.cond_hit_x or a.cond_hit_y):
             x = a.cond_hit_x + a.hit_offset_x
             y = a.cond_hit_y + a.hit_offset_y
-        elif coord_mode(self.cfg) == "scale" and self.cfg.target_hwnd:
-            cw, ch = winapi.client_rect_size(self.cfg.target_hwnd)
-            if self.cfg.scale_ref_w > 0 and self.cfg.scale_ref_h > 0:
-                x = int(round(x * cw / self.cfg.scale_ref_w))
-                y = int(round(y * ch / self.cfg.scale_ref_h))
+        x, y = self._screen_point(x, y)
         if self.cfg.jitter and self.cfg.offset_px > 0:
             x += random.randint(-self.cfg.offset_px, self.cfg.offset_px)
             y += random.randint(-self.cfg.offset_px, self.cfg.offset_px)
@@ -509,22 +520,16 @@ class MacroRunner(QThread):
                 if bg:
                     if mode in ("window", "scale") and target and not self._bounds_warned:
                         cw, ch = winapi.client_rect_size(target)
-                        if x < 0 or y < 0 or x >= cw or y >= ch:
+                        cx, cy = winapi.screen_to_client(target, x, y)
+                        if cx < 0 or cy < 0 or cx >= cw or cy >= ch:
                             self._bounds_warned = True
-                            self.state.emit(f"坐标 {x},{y} 超出目标窗口客户区 {cw}×{ch}，点击可能无效")
+                            self.state.emit(f"坐标 {cx},{cy} 超出目标窗口客户区 {cw}×{ch}，点击可能无效")
                     if cfg.target_hwnd and not winapi.is_window(cfg.target_hwnd):
                         if not self.window_lost:
                             self.window_lost = True
                             self.state.emit("目标窗口已关闭！请重新绑定，任务仍在继续投递")
-                    if mode == "scale" and target:
-                        ok_click = winapi.background_client_click_scaled(
-                            target, x, y, cfg.scale_ref_w, cfg.scale_ref_h, a.button,
-                            cfg.use_child)
-                    elif mode == "window" and target:
-                        ok_click = winapi.background_client_click(
-                            target, x, y, a.button, cfg.use_child)
-                    else:
-                        ok_click = winapi.background_click(x, y, a.button, target, cfg.use_child)
+                    ok_click = winapi.background_click(
+                        x, y, a.button, target, cfg.use_child)
                     if not ok_click:
                         self.bg_failures += 1
                 else:
@@ -578,9 +583,8 @@ class MacroRunner(QThread):
             x, y = self._point(a)
             if bg:
                 if target:
-                    if mode == "screen":
-                        x, y = winapi.screen_to_client(target, x, y)
-                    winapi.background_client_move(target, x, y, cfg.use_child)
+                    cx, cy = winapi.screen_to_client(target, x, y)
+                    winapi.background_client_move(target, cx, cy, cfg.use_child)
             elif a.smooth:
                 cx, cy = winapi.cursor_pos()
                 steps = 24
@@ -596,17 +600,8 @@ class MacroRunner(QThread):
         elif a.kind == "wheel":
             x, y = self._point(a)
             if bg:
-                if mode == "scale" and target:
-                    cw, ch = winapi.client_rect_size(target)
-                    sx = int(round(x * cw / max(1, cfg.scale_ref_w)))
-                    sy = int(round(y * ch / max(1, cfg.scale_ref_h)))
-                    ok_wheel = winapi.background_client_wheel(
-                        target, sx, sy, a.wheel_amount, a.wheel_dir, cfg.use_child)
-                elif mode == "window" and target:
-                    ok_wheel = winapi.background_client_wheel(
-                        target, x, y, a.wheel_amount, a.wheel_dir, cfg.use_child)
-                else:
-                    ok_wheel = winapi.background_wheel(x, y, a.wheel_amount, a.wheel_dir, target, cfg.use_child)
+                ok_wheel = winapi.background_wheel(
+                    x, y, a.wheel_amount, a.wheel_dir, target, cfg.use_child)
                 if not ok_wheel:
                     self.bg_failures += 1
             else:
@@ -616,20 +611,15 @@ class MacroRunner(QThread):
 
         elif a.kind == "drag":
             x, y = self._point(a)
+            x2, y2 = self._screen_point(a.x2, a.y2)
             if bg:
                 if target:
-                    x2, y2 = a.x2, a.y2
-                    if mode == "scale" and cfg.scale_ref_w and cfg.scale_ref_h:
-                        cw, ch = winapi.client_rect_size(target)
-                        x2 = int(round(x2 * cw / cfg.scale_ref_w))
-                        y2 = int(round(y2 * ch / cfg.scale_ref_h))
-                    elif mode == "screen":
-                        x, y = winapi.screen_to_client(target, x, y)
-                        x2, y2 = winapi.screen_to_client(target, x2, y2)
-                    winapi.background_client_drag(target, x, y, x2, y2, a.drag_ms,
+                    cx, cy = winapi.screen_to_client(target, x, y)
+                    cx2, cy2 = winapi.screen_to_client(target, x2, y2)
+                    winapi.background_client_drag(target, cx, cy, cx2, cy2, a.drag_ms,
                                                   a.button, cfg.use_child)
             else:
-                winapi.foreground_drag(x, y, a.x2, a.y2, a.drag_ms, a.button)
+                winapi.foreground_drag(x, y, x2, y2, a.drag_ms, a.button)
             self.steps += 1
             self._emit(self._cur_loop, self._cur_idx, 1)
 
@@ -650,6 +640,7 @@ class MacroRunner(QThread):
 
         loop = 0
         self.steps = 0
+        stopped_by_action = False
         try:
             while not self._stop.is_set():
                 loop += 1
@@ -666,6 +657,8 @@ class MacroRunner(QThread):
                     if not self._do(a):
                         aborted = True
                         break
+                if aborted:
+                    stopped_by_action = True
                 if aborted or self._stop.is_set():
                     break
                 if cfg.loops and loop >= cfg.loops:
@@ -676,7 +669,12 @@ class MacroRunner(QThread):
             self.done.emit(False, f"运行出错：{exc}")
             return
         self._emit(loop, 0, 0, force=True)
-        self.done.emit(True, "已停止" if self._stop.is_set() else "执行完成")
+        if self._stop.is_set():
+            self.done.emit(True, "已停止")
+        elif stopped_by_action:
+            self.done.emit(False, "动作中止（条件不满足或投递失败）")
+        else:
+            self.done.emit(True, "执行完成")
 
 
 class ParallelRunner(QObject):
@@ -693,6 +691,7 @@ class ParallelRunner(QObject):
         self._steps: dict[str, int] = {}
         self._finished = 0
         self._stopped = False
+        self._user_stopped = False
         self._failures = 0
         self._failed_groups = 0
 
@@ -743,12 +742,13 @@ class ParallelRunner(QObject):
             total = self.total
             if self._failed_groups:
                 self.done.emit(False, f"{self._failed_groups} 个组出错 · 共 {total} 步 · {getattr(self, 'state_message', '')}")
-            elif self._stopped:
+            elif self._stopped or self._user_stopped:
                 self.done.emit(True, f"已停止 · 共 {total} 步")
             else:
                 self.done.emit(True, f"执行完成 · {len(self.runners)} 个任务组 · 共 {total} 步")
 
     def stop(self) -> None:
+        self._user_stopped = True
         for r in self.runners:
             r.stop()
 

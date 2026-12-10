@@ -134,7 +134,24 @@ def main() -> int:
         for k, v in checks.items():
             print(f"  {'PASS' if v else 'FAIL'}  {k}")
         result["ok"] = all(checks.values())
+        test_scale()
         test_picker()
+
+    def test_scale():
+        old_w, old_h = cfg.scale_ref_w, cfg.scale_ref_h
+        target.resize(780, 480)
+        app.processEvents()
+        new_w, new_h = winapi.client_rect_size(hwnd)
+        runner = engine.MacroRunner([], cfg)
+        sx, sy = runner._screen_point(60, 80)
+        cx, cy = winapi.screen_to_client(hwnd, sx, sy)
+        ex = round(60 * new_w / old_w)
+        ey = round(80 * new_h / old_h)
+        ok = abs(cx - ex) <= 1 and abs(cy - ey) <= 1
+        print(f"[缩放] 旧客户区={old_w}x{old_h} 新客户区={new_w}x{new_h} "
+              f"换算={cx},{cy} 期望={ex},{ey}")
+        print(f"  {'PASS' if ok else 'FAIL'}  窗口缩放后坐标只换算一次")
+        result["ok"] = result["ok"] and ok
 
     def test_picker():
         rect = winapi.window_rect(hwnd)

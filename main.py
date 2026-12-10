@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "7.5"
+APP_VER = "7.6"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -2949,7 +2949,7 @@ class MainWindow(QMainWindow):
         rows.append(("屏幕取色", color is not None,
                      f"当前像素 {winapi.color_hex(x, y)}" if color else "抓屏失败"))
 
-        target_hwnd = (self.group.target_hwnd if self.group else 0) or self.cfg.target_hwnd
+        target_hwnd = self.group.target_hwnd if self.group else 0
         if target_hwnd:
             info = winapi.window_info(target_hwnd)
             mode = "子控件优先" if self.cfg.use_child else "顶层窗口"

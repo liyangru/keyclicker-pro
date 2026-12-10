@@ -213,6 +213,8 @@ class GameEngine(threading.Thread):
                                 winapi.foreground_key(combo, 20)
                                 return 1
                             if macro:
+                                self._macro_threads = [
+                                    t for t in self._macro_threads if t.is_alive()]
                                 th = threading.Thread(
                                     target=self._run_macro, args=(macro,), daemon=True)
                                 self._macro_threads.append(th)

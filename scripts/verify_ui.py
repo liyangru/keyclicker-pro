@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QContextMenuEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 import engine
 import main
@@ -164,6 +164,41 @@ def main_check() -> int:
     w.cb_cond.set_value("color")
     h_color = w.cond_stack.height()
     results.append(("条件页高度自适应", h_color > h_none))
+
+    # 6. 删除当前组前面的任务组，当前组索引必须跟着左移
+    saved_groups, saved_gi = w.groups, w.gi
+    w.groups = [engine.TaskGroup(name="A"), engine.TaskGroup(name="B"),
+                engine.TaskGroup(name="C")]
+    w.gi = 1
+    w._rebuild_groups()
+    old_question = QMessageBox.question
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+    try:
+        w._delete_group(0)
+    finally:
+        QMessageBox.question = old_question
+    results.append(("删除前置任务组保持当前组",
+                    w.gi == 0 and [g.name for g in w.groups] == ["B", "C"]))
+    w.groups, w.gi = saved_groups, saved_gi
+    w._rebuild_groups()
+    w._select(0 if w.actions else -1)
+
+    # 7. 切换方案必须同步界面模式
+    saved_name, saved_mode = w.profile_name, w.mode
+    temp_name = "__verify_mode__"
+    w.profile_name = temp_name
+    w._switch_mode("simple")
+    w.save_profile()
+    w._switch_mode("macro")
+    w.load_profile(temp_name)
+    results.append(("方案切换同步界面模式", w.mode == "simple"))
+    try:
+        (main.PROFILE_DIR / f"{main._safe_name(temp_name)}.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+    w.profile_name = saved_name
+    w._switch_mode(saved_mode)
+    w._write_state()
 
     for name, ok in results:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")

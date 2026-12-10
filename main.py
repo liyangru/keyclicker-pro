@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "7.2"
+APP_VER = "7.3"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -1559,6 +1559,7 @@ class MainWindow(QMainWindow):
         if ok and name.strip():
             self.groups[idx].name = name.strip()
             self._rebuild_groups()
+            self._select(self.current if 0 <= self.current < len(self._flat) else -1)
             self._save_timer.start()
 
     def _duplicate_group(self, idx: int) -> None:
@@ -1586,12 +1587,17 @@ class MainWindow(QMainWindow):
 
     def _toggle_group_enabled(self, idx: int) -> None:
         self.groups[idx].enabled = not self.groups[idx].enabled
+        if 0 <= idx < len(self._chips):
+            self._chips[idx].setText(
+                self.groups[idx].name[:9] + ("（停）" if not self.groups[idx].enabled else ""))
         self._update_start_state()
         self._save_timer.start()
 
     def _bind_group_window(self, idx: int) -> None:
         self.gi = idx
         self._rebuild_groups()
+        self._select(0 if self.actions else -1)
+        self._update_target_card()
         self._start_pick_window()
 
     def _unbind_group(self, idx: int) -> None:

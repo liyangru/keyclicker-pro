@@ -265,6 +265,7 @@ class StepCard(QFrame):
         self.badge.setText(str(index + 1))
         self.name_lbl.setText(action.title())
         self.meta_lbl.setText(action.summary())
+        self.setToolTip(f"{action.title()}\n{action.summary()}")
         meta = KIND_META.get(action.kind, {})
         self.chip.setText(meta.get("short", "动作"))
         color = theme.kind_color(meta.get("color", "#6D8BFF"))
@@ -606,14 +607,14 @@ class PointPicker(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self._drag = None
         self._hint = hint
-        self.setFixedSize(306, 66)
+        self.setFixedSize(330, 66)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(64, 8, 10, 8)
         lay.setSpacing(7)
         self.lbl = QLabel("0, 0")
         self.lbl.setObjectName("Badge")
-        self.lbl.setMinimumWidth(86)
+        self.lbl.setMinimumWidth(104)
         btn_ok = QPushButton("确定")
         btn_ok.setObjectName("Primary")
         btn_ok.setFixedHeight(30)
@@ -642,7 +643,13 @@ class PointPicker(QWidget):
 
     def _place_near_cursor(self) -> None:
         cur = QCursor.pos()
-        self.move(cur.x() - self.MARKER_X, cur.y() - self.height() // 2)
+        scr = QApplication.screenAt(cur) or QApplication.primaryScreen()
+        geo = scr.availableGeometry() if scr else self.rect()
+        x = min(max(geo.left(), cur.x() - self.MARKER_X),
+                geo.right() - self.width())
+        y = min(max(geo.top(), cur.y() - self.height() // 2),
+                geo.bottom() - self.height())
+        self.move(x, y)
 
     # ------------------------------------------------------------ 事件
     def showEvent(self, event):

@@ -2,7 +2,7 @@
 
 Windows 鼠标键盘宏自动化工具。多方案、多任务组并行、条件动作、游戏鼠标宏。
 
-当前版本 **v6.3**。
+当前版本 **v6.4**。
 
 ## 三种模式
 
@@ -86,9 +86,11 @@ Python 3.10+（已在 3.13 验证）。
 
 ```bat
 python scripts/verify_background.py
+python scripts/verify_ui.py
 ```
 
-会启动一个真实 Qt 目标窗口，验证后台点击、拖拽、按键、文本、滚轮、移动消息是否真的到达子控件，并验证 `loops=0` 无限循环持续运行。全部 PASS 才算通过。
+`verify_background.py` 会启动真实 Qt 目标窗口，验证后台点击、拖拽、按键、文本、滚轮、移动消息是否真的到达子控件、窗口缩放坐标是否只换算一次、悬浮拾取是否落在目标内，以及 `loops=0` 无限循环。
+`verify_ui.py` 验证滚轮坐标编辑、方案保存/加载、条件停止终止循环、曲线节点拖拽、条件页高度自适应。全部 PASS 才算通过。
 
 ## 文件
 
@@ -104,6 +106,7 @@ python scripts/verify_background.py
 | `widgets.py` / `theme.py` | 控件与双主题样式 |
 | `scripts/roblox_idle.py` | Roblox Shift 节奏跑位 + 技能挂机脚本 |
 | `scripts/verify_background.py` | 后台点击/按键/文本/滚轮/拖拽 + 无限循环真实验收 |
+| `scripts/verify_ui.py` | 滚轮坐标、方案存取、条件停止、曲线拖拽、条件页高度验收 |
 | `installer.iss` | Inno Setup 打包脚本 |
 
 ## 打包

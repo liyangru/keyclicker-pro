@@ -432,7 +432,7 @@ def client_rect(hwnd: int) -> tuple[int, int, int, int]:
 
 
 def background_client_click(hwnd: int, cx: int, cy: int, button: str = "left",
-                            use_child: bool = True) -> bool:
+                            use_child: bool = True, hold_ms: int = 0) -> bool:
     """直接按客户区坐标投递，不依赖窗口当前在屏幕上的位置。"""
     if not is_window(hwnd):
         return False
@@ -443,11 +443,15 @@ def background_client_click(hwnd: int, cx: int, cy: int, button: str = "left",
         mk = 0x0020 if data == 1 else 0x0040
         user32.PostMessageW(wt.HWND(dst), WM_MOUSEMOVE, 0, lp)
         user32.PostMessageW(wt.HWND(dst), WM_XBUTTONDOWN, mk | (data << 16), lp)
+        if hold_ms > 0:
+            time.sleep(hold_ms / 1000.0)
         user32.PostMessageW(wt.HWND(dst), WM_XBUTTONUP, mk | (data << 16), lp)
         return True
     md, mu, mk = _BG_MSG.get(button, _BG_MSG["left"])
     user32.PostMessageW(wt.HWND(dst), WM_MOUSEMOVE, 0, lp)
     user32.PostMessageW(wt.HWND(dst), md, mk, lp)
+    if hold_ms > 0:
+        time.sleep(hold_ms / 1000.0)
     user32.PostMessageW(wt.HWND(dst), mu, 0, lp)
     return True
 
@@ -518,7 +522,7 @@ def background_client_drag(hwnd: int, x1: int, y1: int, x2: int, y2: int,
 
 
 def background_click(x: int, y: int, button: str = "left", target: int = 0,
-                     use_child: bool = True) -> bool:
+                     use_child: bool = True, hold_ms: int = 0) -> bool:
     hwnd = resolve_target(x, y, target, use_child)
     if not hwnd:
         return False
@@ -531,11 +535,15 @@ def background_click(x: int, y: int, button: str = "left", target: int = 0,
         wparam = mk | (data << 16)
         user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
         user32.PostMessageW(wt.HWND(hwnd), WM_XBUTTONDOWN, wparam, lp)
+        if hold_ms > 0:
+            time.sleep(hold_ms / 1000.0)
         user32.PostMessageW(wt.HWND(hwnd), WM_XBUTTONUP, wparam, lp)
         return True
     md, mu, mk = _BG_MSG.get(button, _BG_MSG["left"])
     user32.PostMessageW(wt.HWND(hwnd), WM_MOUSEMOVE, 0, lp)
     user32.PostMessageW(wt.HWND(hwnd), md, mk, lp)
+    if hold_ms > 0:
+        time.sleep(hold_ms / 1000.0)
     user32.PostMessageW(wt.HWND(hwnd), mu, 0, lp)
     return True
 
@@ -712,7 +720,7 @@ class Recorder(threading.Thread):
     """全局鼠标 + 键盘录制。回调 on_event(kind, payload, timestamp)。
 
     kind='click' -> payload=(x, y, button)
-    kind='wheel' -> payload=(notches, direction)
+    kind='wheel' -> payload=(x, y, notches, direction)
     kind='key'   -> payload=(combo,)
     """
 
@@ -773,8 +781,9 @@ class Recorder(threading.Thread):
                 elif w_param == WM_MOUSEWHEEL_:
                     info = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                     delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
-                    self.on_event("wheel", (max(1, abs(delta) // 120), "up" if delta > 0 else "down"),
-                                  time.time())
+                    self.on_event("wheel", (int(info.pt.x), int(info.pt.y),
+                                            max(1, abs(delta) // 120),
+                                            "up" if delta > 0 else "down"), time.time())
             except Exception:
                 pass
         return user32.CallNextHookEx(self._mouse_hook, n_code, w_param, l_param)

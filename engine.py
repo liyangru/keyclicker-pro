@@ -166,7 +166,7 @@ class Action:
         elif self.kind == "move":
             s = f"→ {self.x}, {self.y}" + (" · 平滑" if self.smooth else "")
         elif self.kind == "wheel":
-            s = f"{'向上' if self.wheel_dir == 'up' else '向下'} {self.wheel_amount} 格"
+            s = f"{self.x}, {self.y} · {'向上' if self.wheel_dir == 'up' else '向下'} {self.wheel_amount} 格"
         elif self.kind == "drag":
             s = f"{self.x},{self.y} → {self.x2},{self.y2} · {self.drag_ms}ms"
         elif self.kind == "loop":
@@ -453,7 +453,7 @@ class MacroRunner(QThread):
             return winapi.cursor_pos()
         x, y = a.x, a.y
         # 条件命中点跟随（找图/OCR 命中后点命中位置）
-        if a.use_hit_point and (a.cond_hit_x or a.cond_hit_y):
+        if a.use_hit_point and a.cond != "none" and (a.cond_hit_x or a.cond_hit_y):
             x = a.cond_hit_x + a.hit_offset_x
             y = a.cond_hit_y + a.hit_offset_y
         x, y = self._screen_point(x, y)
@@ -529,7 +529,7 @@ class MacroRunner(QThread):
                             self.window_lost = True
                             self.state.emit("目标窗口已关闭！请重新绑定，任务仍在继续投递")
                     ok_click = winapi.background_click(
-                        x, y, a.button, target, cfg.use_child)
+                        x, y, a.button, target, cfg.use_child, a.hold_ms)
                     if not ok_click:
                         self.bg_failures += 1
                 else:
@@ -557,7 +557,7 @@ class MacroRunner(QThread):
                         winapi.foreground_key(combo, a.key_hold_ms, a.key_mode)
                     self.steps += 1
                     self._emit(self._cur_loop, self._cur_idx, rep + 1)
-                    if combo is not combos[-1] and not self._sleep(max(1, a.key_interval_ms)):
+                    if combo != combos[-1] and not self._sleep(max(1, a.key_interval_ms)):
                         return False
                 if rep < a.key_repeat - 1 and not self._sleep(max(1, a.key_interval_ms)):
                     return False
@@ -688,7 +688,7 @@ class ParallelRunner(QObject):
         self.groups = [g for g in groups if g.enabled and any(a.enabled for a in g.actions)]
         self.cfg = cfg
         self.runners: list[MacroRunner] = []
-        self._steps: dict[str, int] = {}
+        self._steps: dict[int, int] = {}
         self._finished = 0
         self._stopped = False
         self._user_stopped = False
@@ -709,7 +709,7 @@ class ParallelRunner(QObject):
             cfg.target_hwnd = g.target_hwnd
             if parallel:
                 cfg.background = True
-            self._steps[g.name] = 0
+            self._steps[id(g)] = 0
             r = MacroRunner(g.actions, cfg)
             r.progress.connect(lambda s, loop, idx, rep, g=g: self._on_progress(g, s, loop, idx, rep))
             r.state.connect(lambda t, g=g: self.tick.emit(f"{g.name} · {t}", self.total, 0))
@@ -723,7 +723,7 @@ class ParallelRunner(QObject):
         return sum(self._steps.values())
 
     def _on_progress(self, g: TaskGroup, steps: int, loop: int, idx: int, rep: int) -> None:
-        self._steps[g.name] = steps
+        self._steps[id(g)] = steps
         desc = g.name
         if 0 <= idx < len(g.actions):
             a = g.actions[idx]
@@ -761,8 +761,18 @@ class ParallelRunner(QObject):
         return any(r.window_lost for r in self.runners)
 
 
-def run_once(a: Action, cfg: RunConfig) -> None:
+def run_once(a: Action, cfg: RunConfig, on_state=None) -> None:
     """试运行单步，走和正式执行完全相同的坐标/条件/后台分支。"""
     runner = MacroRunner([a], cfg)
+    if on_state is not None:
+        runner.state.connect(on_state)
     runner._cur_loop, runner._cur_idx = 1, 0
-    runner._do(a)
+    try:
+        ok = runner._do(a)
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        if on_state is not None:
+            on_state(f"试运行出错：{exc}")
+        return
+    if on_state is not None:
+        on_state("试运行完成" if ok else "试运行中止")

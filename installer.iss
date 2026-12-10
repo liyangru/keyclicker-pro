@@ -2,7 +2,7 @@
 ; 编译：ISCC.exe installer.iss
 
 #define MyAppName "KeyClicker Pro"
-#define MyAppVersion "6.3"
+#define MyAppVersion "6.4"
 #define MyAppExeName "KeyClickerPro.exe"
 #define MyAppId "{{A7C41E6B-9D32-4F5A-8B61-3E0C7D5A21F4}"
 

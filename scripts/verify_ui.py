@@ -6,8 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QContextMenuEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 import engine
@@ -133,6 +133,16 @@ def main_check() -> int:
                      Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
     w._curve_release(e3)
     results.append(("曲线节点拖拽", len(w.game_cfg.recoil_curve) >= 3))
+
+    # 4b. 右键删除曲线节点（QContextMenuEvent 没有 position()）
+    before = len(w.game_cfg.recoil_curve)
+    tx, ty = w.game_cfg.recoil_curve[len(w.game_cfg.recoil_curve) // 2]
+    r = w._curve_rect()
+    maxv = max(1.5, max((float(v) for _, v in w.game_cfg.recoil_curve), default=1.5))
+    pos = QPoint(int(r.left() + r.width() * float(tx)),
+                 int(r.bottom() - r.height() * (float(ty) / maxv)))
+    w._curve_ctx(QContextMenuEvent(QContextMenuEvent.Mouse, pos))
+    results.append(("曲线右键删除节点", len(w.game_cfg.recoil_curve) == before - 1))
 
     # 5. 条件页高度随类型收缩
     w.cb_cond.set_value("none")

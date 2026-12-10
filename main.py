@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.8"
+APP_VER = "6.9"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -3799,10 +3799,11 @@ class MainWindow(QMainWindow):
         pts = (self.game_cfg.recoil_curve if self.game_cfg else []) or []
         maxv = max(1.5, max((float(v) for _, v in pts), default=1.5))
         best, best_d = -1, 14.0 ** 2
+        pos = event.position() if hasattr(event, "position") else event.pos()
         for i, (tx, ty) in enumerate(pts):
             x = rect.left() + rect.width() * float(tx)
             y = rect.bottom() - rect.height() * (float(ty) / maxv)
-            d = (event.position().x() - x) ** 2 + (event.position().y() - y) ** 2
+            d = (pos.x() - x) ** 2 + (pos.y() - y) ** 2
             if d < best_d:
                 best, best_d = i, d
         return best

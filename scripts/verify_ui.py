@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -11,8 +13,10 @@ from PySide6.QtGui import QContextMenuEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import engine
+import game as gamemod
 import main
 import theme
+import winapi
 
 
 def main_check() -> int:
@@ -199,6 +203,28 @@ def main_check() -> int:
     w.profile_name = saved_name
     w._switch_mode(saved_mode)
     w._write_state()
+
+    # 8. 游戏长间隔连发停止时必须尽快抬键
+    cfg_game = gamemod.GameConfig(rapid_enabled=True, rapid_interval_ms=1000)
+    old_down, old_up = winapi.mouse_down, winapi.mouse_up
+    old_move = winapi.move_relative
+    ups = []
+    winapi.mouse_down = lambda btn: None
+    winapi.mouse_up = lambda btn: ups.append(btn)
+    winapi.move_relative = lambda dx, dy: None
+    ge = gamemod.GameEngine(lambda: cfg_game)
+    ge._held = True
+    th = threading.Thread(target=ge._loop, daemon=True)
+    ge._worker = th
+    try:
+        th.start()
+        time.sleep(0.03)
+        ge.stop()
+        th.join(0.5)
+        results.append(("长间隔停止及时抬键", bool(ups) and not th.is_alive()))
+    finally:
+        winapi.mouse_down, winapi.mouse_up = old_down, old_up
+        winapi.move_relative = old_move
 
     for name, ok in results:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")

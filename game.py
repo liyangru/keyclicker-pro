@@ -314,6 +314,19 @@ class GameEngine(threading.Thread):
                 if cfg.rapid_jitter_pct > 0:
                     k = cfg.rapid_jitter_pct / 100.0
                     iv = int(iv * random.uniform(1 - k, 1 + k))
-                time.sleep(max(0.004, iv / 1000.0))
+                if not self._sleep_loop(max(0.004, iv / 1000.0)):
+                    break
         finally:
             winapi.mouse_up(btn)
+
+    def _sleep_loop(self, seconds: float) -> bool:
+        """分段等待，保证停止时能尽快抬起鼠标键。"""
+        end = time.perf_counter() + seconds
+        while True:
+            with self._lock:
+                if not self._held or not self._alive:
+                    return False
+            remain = end - time.perf_counter()
+            if remain <= 0:
+                return True
+            time.sleep(min(0.02, remain))

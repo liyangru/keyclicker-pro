@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "7.0"
+APP_VER = "7.1"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -2736,6 +2736,7 @@ class MainWindow(QMainWindow):
     def _toggle_record(self) -> None:
         if self.recorder and self.recorder.is_alive():
             self.recorder.stop()
+            self.recorder.join(0.5)
             self.recorder = None
             self.btn_rec.setChecked(False)
             self.btn_rec.setText("● 录制")
@@ -3453,6 +3454,7 @@ class MainWindow(QMainWindow):
         game_raw = self.cfg.game if isinstance(self.cfg.game, dict) else {}
         raw = {k: v for k, v in game_raw.items() if k in allowed}
         g = gamemod.GameConfig.from_dict(raw)
+        g.rapid_enabled = False
         self.game_cfg = g
         self.gm_btn.set_value(g.rapid_button, emit=False)
         self.gm_hold.set_value(g.rapid_hold_button, emit=False)
@@ -3536,6 +3538,7 @@ class MainWindow(QMainWindow):
         rec = getattr(self, "_macro_recorder", None)
         if rec:
             rec.stop()
+            rec.join(0.5)
             self._macro_recorder = None
         events = list(getattr(self, "_macro_events", []))
         acts = []

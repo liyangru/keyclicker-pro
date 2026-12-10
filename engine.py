@@ -98,13 +98,40 @@ class Action:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Action":
+        if not isinstance(d, dict):
+            d = {}
         a = cls()
-        for k, v in (d or {}).items():
-            if k == "children":
+        int_fields = {
+            "delay_after_ms", "x", "y", "count", "interval_ms", "hold_ms",
+            "key_hold_ms", "key_repeat", "key_interval_ms", "text_interval_ms",
+            "wait_ms", "wheel_amount", "x2", "y2", "drag_ms", "cond_x", "cond_y",
+            "cond_x2", "cond_y2", "cond_tol", "cond_threshold", "cond_ocr_conf",
+            "cond_hit_x", "cond_hit_y", "hit_offset_x", "hit_offset_y",
+        }
+        bool_fields = {"enabled", "smooth", "use_hit_point"}
+        str_fields = {
+            "kind", "note", "button", "keys", "key_mode", "text", "wheel_dir",
+            "cond", "cond_color", "cond_title", "cond_image", "cond_text",
+            "cond_match", "cond_fail",
+        }
+        for k, v in d.items():
+            if k == "children" or not hasattr(a, k):
                 continue
-            if hasattr(a, k):
-                setattr(a, k, v)
-        a.children = [Action.from_dict(x) for x in (d or {}).get("children", [])]
+            try:
+                if k in int_fields:
+                    v = int(v)
+                elif k in bool_fields:
+                    v = (v.strip().lower() in ("1", "true", "yes", "on")
+                         if isinstance(v, str) else bool(v))
+                elif k in str_fields:
+                    v = str(v)
+            except (TypeError, ValueError):
+                continue
+            setattr(a, k, v)
+        raw_children = d.get("children")
+        if not isinstance(raw_children, list):
+            raw_children = []
+        a.children = [Action.from_dict(x) for x in raw_children if isinstance(x, dict)]
         if a.kind not in KIND_META:
             a.kind = "click"
         if a.button not in BUTTON_LABELS:
@@ -225,11 +252,21 @@ class TaskGroup:
 
     @classmethod
     def from_dict(cls, d: dict) -> "TaskGroup":
+        if not isinstance(d, dict):
+            d = {}
         g = cls()
-        g.name = d.get("name") or "任务组"
-        g.enabled = bool(d.get("enabled", True))
-        g.target_hwnd = int(d.get("target_hwnd") or 0)
-        g.actions = [Action.from_dict(x) for x in d.get("actions", [])]
+        g.name = str(d.get("name") or "任务组")
+        ev = d.get("enabled", True)
+        g.enabled = (ev.strip().lower() in ("1", "true", "yes", "on")
+                     if isinstance(ev, str) else bool(ev))
+        try:
+            g.target_hwnd = int(d.get("target_hwnd") or 0)
+        except (TypeError, ValueError):
+            g.target_hwnd = 0
+        raw_actions = d.get("actions")
+        if not isinstance(raw_actions, list):
+            raw_actions = []
+        g.actions = [Action.from_dict(x) for x in raw_actions if isinstance(x, dict)]
         return g
 
     def to_dict(self) -> dict:
@@ -301,7 +338,11 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
         return True, ""
     mode = coord_mode(cfg)
     if a.cond == "color":
-        x1, y1, x2, y2 = _cond_coords(a, cfg)
+        if a.cond_x == 0 and a.cond_y == 0 and a.cond_x2 == 0 and a.cond_y2 == 0:
+            vx, vy, vw, vh = winapi.virtual_screen()
+            x1, y1, x2, y2 = vx, vy, vx + vw - 1, vy + vh - 1
+        else:
+            x1, y1, x2, y2 = _cond_coords(a, cfg)
         if x2 <= x1 and y2 <= y1:
             ok = winapi.color_match(x1, y1, a.cond_color, a.cond_tol)
             return ok, f"{x1},{y1} 处不是 {a.cond_color}（容差 {a.cond_tol}）"
@@ -584,7 +625,10 @@ class MacroRunner(QThread):
             if bg:
                 if target:
                     cx, cy = winapi.screen_to_client(target, x, y)
-                    winapi.background_client_move(target, cx, cy, cfg.use_child)
+                    if not winapi.background_client_move(target, cx, cy, cfg.use_child):
+                        self.bg_failures += 1
+                else:
+                    self.bg_failures += 1
             elif a.smooth:
                 cx, cy = winapi.cursor_pos()
                 steps = 24
@@ -595,6 +639,7 @@ class MacroRunner(QThread):
                         return False
             else:
                 winapi.move_to(x, y)
+            self.steps += 1
             self._emit(self._cur_loop, self._cur_idx, 1)
 
         elif a.kind == "wheel":
@@ -616,8 +661,11 @@ class MacroRunner(QThread):
                 if target:
                     cx, cy = winapi.screen_to_client(target, x, y)
                     cx2, cy2 = winapi.screen_to_client(target, x2, y2)
-                    winapi.background_client_drag(target, cx, cy, cx2, cy2, a.drag_ms,
-                                                  a.button, cfg.use_child)
+                    if not winapi.background_client_drag(target, cx, cy, cx2, cy2, a.drag_ms,
+                                                         a.button, cfg.use_child):
+                        self.bg_failures += 1
+                else:
+                    self.bg_failures += 1
             else:
                 winapi.foreground_drag(x, y, x2, y2, a.drag_ms, a.button)
             self.steps += 1

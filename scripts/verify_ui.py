@@ -57,6 +57,53 @@ def main_check() -> int:
     runner.run()
     results.append(("条件停止终止循环", done and done[0][0] is False))
 
+    # 3b. move 动作必须计入 steps
+    mv = engine.Action(kind="move", x=10, y=10)
+    mcfg = engine.RunConfig()
+    mcfg.loops = 1
+    mr = engine.MacroRunner([mv], mcfg)
+    mr.run()
+    results.append(("move 计入步数", mr.steps == 1))
+
+    # 3c. 颜色条件未选区域时必须扫全屏
+    try:
+        import winapi
+        calls = []
+        orig_find_color = winapi.find_color
+        winapi.find_color = lambda x1, y1, x2, y2, *a, **k: calls.append(
+            (x1, y1, x2, y2)) or (x1, y1)
+        color_action = engine.Action(kind="click", cond="color", cond_color="#FFFFFF")
+        engine.check_condition(color_action, engine.RunConfig())
+        winapi.find_color = orig_find_color
+        vx, vy, vw, vh = winapi.virtual_screen()
+        results.append(("颜色条件默认全屏", calls and calls[0] == (
+            vx, vy, vx + vw - 1, vy + vh - 1)))
+    except Exception as exc:  # noqa: BLE001
+        results.append((f"颜色全屏异常：{exc}", False))
+
+    # 3d. 找色 / 找图算法（合成屏幕数据，不依赖真实桌面）
+    try:
+        import numpy as np
+        import winapi
+        sh, sw = 60, 80
+        rgb = np.zeros((sh, sw, 3), np.uint8)
+        rgb[:, :] = (20, 30, 40)
+        rgb[20:40, 30:50] = (0, 255, 0)
+        rgb[24:32, 34:42] = (255, 0, 0)
+        bgra = np.dstack([rgb[:, :, 2], rgb[:, :, 1], rgb[:, :, 0],
+                          np.full((sh, sw), 255, np.uint8)]).tobytes()
+        orig_grab = winapi.grab_region
+        winapi.grab_region = lambda x, y, ww, hh: bgra if (ww, hh) == (sw, sh) else None
+        hit_color = winapi.find_color(1000, 2000, 1000 + sw - 1, 2000 + sh - 1,
+                                      "#00FF00", 0)
+        hit_img = winapi.find_image(1000, 2000, 1000 + sw - 1, 2000 + sh - 1,
+                                    rgb[20:40, 30:50].copy(), 0.8)
+        winapi.grab_region = orig_grab
+        results.append(("向量化找色", hit_color == (1030, 2020)))
+        results.append(("模板匹配", bool(hit_img) and hit_img[2] > 0.9))
+    except Exception as exc:  # noqa: BLE001
+        results.append((f"找色/找图异常：{exc}", False))
+
     # 4. 曲线节点拖拽
     w.curve_view.resize(420, 112)
     w._draw_curve()

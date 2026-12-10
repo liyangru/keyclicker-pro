@@ -59,6 +59,37 @@ class GameConfig:
     rapid_trigger_mouse: str = ""       # 鼠标键切换连发: left/middle/x1/x2
     target_hwnd: int = 0
 
+    @classmethod
+    def from_dict(cls, d) -> "GameConfig":
+        g = cls()
+        if not isinstance(d, dict):
+            return g
+        ints = {"rapid_interval_ms", "rapid_jitter_pct", "recoil_px",
+                "recoil_interval_ms", "recoil_ramp_ms", "target_hwnd"}
+        bools = {"rapid_enabled", "recoil_enabled", "recoil_random"}
+        strs = {"rapid_button", "rapid_hold_button", "map_x1", "map_x2",
+                "rapid_hotkey", "rapid_trigger_mouse"}
+        for k, v in d.items():
+            if not hasattr(g, k):
+                continue
+            try:
+                if k in ints:
+                    v = int(v)
+                elif k in bools:
+                    v = (v.strip().lower() in ("1", "true", "yes", "on")
+                         if isinstance(v, str) else bool(v))
+                elif k in strs:
+                    v = str(v)
+                elif k == "recoil_curve":
+                    v = [[float(a), float(b)] for a, b in v
+                         if isinstance(a, (int, float)) and isinstance(b, (int, float))]
+                elif k in ("macro_x1", "macro_x2"):
+                    v = v if isinstance(v, list) else []
+            except (TypeError, ValueError):
+                continue
+            setattr(g, k, v)
+        return g
+
 
 def curve_value(curve: list, t: float) -> float:
     """按归一化时间 t(0~1) 在关键帧之间插值，返回倍率。"""
@@ -254,6 +285,11 @@ class GameEngine(threading.Thread):
                         break
                 cfg = self.get_cfg()
                 now = time.perf_counter()
+                if cfg.rapid_button != btn:
+                    winapi.mouse_up(btn)
+                    btn = cfg.rapid_button
+                    winapi.mouse_down(btn)
+                    t0 = now
 
                 if cfg.rapid_enabled != rapid_on:
                     if not cfg.rapid_enabled:

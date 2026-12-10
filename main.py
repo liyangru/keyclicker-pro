@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.4"
+APP_VER = "6.5"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -112,6 +112,7 @@ class Bridge(QObject):
     game_hotkey = Signal(str)
     game_key_captured = Signal(str)
     game_toggled = Signal(bool)
+    ocr_done = Signal(bool, str)
 
 
 # ================================================================ 执行设置
@@ -276,6 +277,7 @@ class MainWindow(QMainWindow):
         self.bridge.game_hotkey.connect(self._on_game_hotkey)
         self.bridge.game_key_captured.connect(self._on_game_key_captured)
         self.bridge.game_toggled.connect(self._on_game_toggled)
+        self.bridge.ocr_done.connect(self._on_ocr_done)
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -299,8 +301,7 @@ class MainWindow(QMainWindow):
         )
         self.hotkeys.start()
         self._init_tray()
-        QShortcut(QKeySequence("Ctrl+D"), self, activated=self._duplicate_current)
-        QShortcut(QKeySequence("Delete"), self, activated=self._delete_current)
+        QShortcut(QKeySequence("Ctrl+D"), self, activated=self._duplicate_shortcut)
 
         self._log(f"{APP_NAME} {APP_VER} 就绪 · 方案「{self.profile_name}」", theme.COLORS["accent"])
         if self.hotkeys.failed:
@@ -371,15 +372,47 @@ class MainWindow(QMainWindow):
             load_error = exc
             data = {"name": name, "groups": [], "config": {}}
         self._loading = True
-        self.profile_name = data.get("name") or name
-        self.groups = [TaskGroup.from_dict(g) for g in data.get("groups", [])] or \
+        self.profile_name = str(data.get("name") or name)
+        raw_groups = data.get("groups")
+        if not isinstance(raw_groups, list):
+            raw_groups = []
+        self.groups = [TaskGroup.from_dict(g) for g in raw_groups if isinstance(g, dict)] or \
                       [TaskGroup(name="任务组 1", actions=[])]
         cfg = RunConfig()
-        for k, v in (data.get("config") or {}).items():
-            if hasattr(cfg, k):
-                setattr(cfg, k, v)
+        raw_cfg = data.get("config")
+        if not isinstance(raw_cfg, dict):
+            raw_cfg = {}
+        cfg_ints = {"loops", "loop_interval_ms", "start_delay_ms", "target_hwnd",
+                    "scale_ref_w", "scale_ref_h", "jitter_pct", "offset_px"}
+        cfg_bools = {"background", "use_child", "follow_cursor", "jitter", "close_to_tray"}
+        cfg_strs = {"order", "coord_space", "theme", "mode"}
+        for k, v in raw_cfg.items():
+            if not hasattr(cfg, k):
+                continue
+            try:
+                if k in cfg_ints:
+                    v = int(v)
+                elif k in cfg_bools:
+                    v = (v.strip().lower() in ("1", "true", "yes", "on")
+                         if isinstance(v, str) else bool(v))
+                elif k in cfg_strs:
+                    v = str(v)
+                elif k == "game":
+                    v = v if isinstance(v, dict) else {}
+            except (TypeError, ValueError):
+                continue
+            setattr(cfg, k, v)
+        cfg.loops = max(0, cfg.loops)
+        cfg.loop_interval_ms = max(0, cfg.loop_interval_ms)
+        cfg.start_delay_ms = max(0, cfg.start_delay_ms)
+        cfg.scale_ref_w = max(0, cfg.scale_ref_w)
+        cfg.scale_ref_h = max(0, cfg.scale_ref_h)
+        cfg.jitter_pct = max(0, min(100, cfg.jitter_pct))
+        cfg.offset_px = max(0, cfg.offset_px)
         # 旧配置的 screen 迁移到万能模式；有绑定窗口时自动记录缩放基准
         if cfg.coord_space == "screen":
+            cfg.coord_space = "auto"
+        if cfg.coord_space not in ("auto", "screen", "window", "scale"):
             cfg.coord_space = "auto"
         if cfg.coord_space in ("auto", "scale") and self.groups and self.groups[0].target_hwnd:
             cfg.scale_ref_w, cfg.scale_ref_h = winapi.client_rect_size(
@@ -1288,7 +1321,10 @@ class MainWindow(QMainWindow):
         p1.clicked.connect(lambda: self._pick_delayed(self._set_drag_start))
         c1.addWidget(p1)
         row1.addWidget(make_field("起点  X / Y", b1), 1)
+        lay.addLayout(row1)
 
+        row_end = QHBoxLayout()
+        row_end.setSpacing(10)
         self.g_x2 = Spin(-32768, 32768)
         self.g_y2 = Spin(-32768, 32768)
         c2 = QHBoxLayout()
@@ -1304,8 +1340,8 @@ class MainWindow(QMainWindow):
         p2.setToolTip("点一下屏幕取终点坐标")
         p2.clicked.connect(lambda: self._pick_delayed(self._set_drag_end))
         c2.addWidget(p2)
-        row1.addWidget(make_field("终点  X / Y", b2), 1)
-        lay.addLayout(row1)
+        row_end.addWidget(make_field("终点  X / Y", b2), 1)
+        lay.addLayout(row_end)
 
         row2 = QHBoxLayout()
         row2.setSpacing(10)
@@ -1453,6 +1489,10 @@ class MainWindow(QMainWindow):
             if item.widget():
                 item.widget().setParent(None)
                 item.widget().deleteLater()
+        if self.groups:
+            self.gi = min(max(0, self.gi), len(self.groups) - 1)
+        else:
+            self.gi = 0
         for i, g in enumerate(self.groups):
             label = g.name[:9] + ("（停）" if not g.enabled else "")
             b = QPushButton(label)
@@ -1601,7 +1641,7 @@ class MainWindow(QMainWindow):
         self.current = index if 0 <= index < len(self._flat) else -1
         for i, c in enumerate(self._cards):
             c.set_selected(i == self.current)
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             self.pages.setCurrentIndex(PAGE_EMPTY)
             self.lbl_type.setText("动作属性")
             self.lbl_type.setStyleSheet("")
@@ -1820,12 +1860,13 @@ class MainWindow(QMainWindow):
             text = f"当绑定窗口状态包含「{want}」→ 执行本步；否则{fail}。"
         self.lbl_cond_summary.setText(text)
         self.lbl_cond_summary.setToolTip(text)
-        use_area = a.cond in ("color", "image", "ocr") and self.current >= 0
+        use_area = (a.cond in ("color", "image", "ocr")
+                    and 0 <= self.current < len(self._flat))
         self.btn_cond_area.setEnabled(use_area)
         self.btn_cond_area_full.setEnabled(use_area)
 
     def _clear_condition(self) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         self.cb_cond.set_value("none")
         self.lbl_cond_result.setText("尚未测试")
@@ -1835,7 +1876,7 @@ class MainWindow(QMainWindow):
             self._flat[self.current][0].cond_hit_y = 0
 
     def _pick_condition_area(self) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         a = self._flat[self.current][0]
         kind = {"color": "color", "image": "image", "ocr": "ocr"}.get(a.cond)
@@ -1843,7 +1884,7 @@ class MainWindow(QMainWindow):
             self._start_region_pick(kind)
 
     def _clear_condition_area(self) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         a = self._flat[self.current][0]
         a.cond_x = a.cond_y = a.cond_x2 = a.cond_y2 = 0
@@ -1853,7 +1894,7 @@ class MainWindow(QMainWindow):
 
     def _test_condition(self) -> None:
         """立即跑一次条件判断，把结果直接写在面板上。"""
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         self._commit_action()
         a = self._flat[self.current][0]
@@ -1889,7 +1930,7 @@ class MainWindow(QMainWindow):
             f"background:{color}; border:1px solid {theme.CURRENT['stroke2']}; border-radius:6px;")
 
     def _pick_swatch(self, label: QLabel) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         a = self._flat[self.current][0]
         c = QColorDialog.getColor(QColor(a.cond_color), self, "选择颜色")
@@ -1899,35 +1940,44 @@ class MainWindow(QMainWindow):
             self._commit_action()
 
     def _pick_cond_color(self) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         self._set_status("2.5 秒后取色…", theme.COLORS["warn"])
+        target_action = self._flat[self.current][0]
 
         def do():
+            if (not (0 <= self.current < len(self._flat))
+                    or self._flat[self.current][0] is not target_action):
+                self._toast("动作已切换，本次取色已取消", theme.COLORS["warn"])
+                return
             x, y = winapi.cursor_pos()
             color = winapi.color_hex(x, y)
-            a = self._flat[self.current][0]
-            a.cond_x, a.cond_y, a.cond_x2, a.cond_y2 = x, y, x, y
+            cx, cy = self._recorded_point(x, y)
+            a = target_action
+            a.cond_x, a.cond_y, a.cond_x2, a.cond_y2 = cx, cy, cx, cy
             a.cond_color = color
             self._paint_swatch(self.sw_color, color)
             self._update_area_labels(a)
             self._commit_action()
-            self._set_status(f"已取色 {color} @ {x},{y}", theme.COLORS["ok"])
+            self._set_status(f"已取色 {color} @ {cx},{cy}", theme.COLORS["ok"])
 
         QTimer.singleShot(2500, do)
+
+    def _on_ocr_done(self, ok: bool, msg: str) -> None:
+        color = theme.COLORS["ok"] if ok else theme.COLORS["danger"]
+        self._toast(msg, color)
+        self._log(msg, color)
 
     def _ocr_prewarm(self) -> None:
         def work():
             import ocrutil
             ok = ocrutil.ready()
             msg = "OCR 模型已就绪" if ok else f"OCR 加载失败：{ocrutil.last_error()[:60]}"
-            QTimer.singleShot(0, lambda: (self._toast(
-                msg, theme.COLORS["ok"] if ok else theme.COLORS["danger"]),
-                self._log(msg, theme.COLORS["ok"] if ok else theme.COLORS["danger"])))
+            self.bridge.ocr_done.emit(ok, msg)
         threading.Thread(target=work, daemon=True).start()
 
     def _pick_template_file(self) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         path, _ = QFileDialog.getOpenFileName(self, "选择模板图片", "",
                                               "图片 (*.png *.jpg *.jpeg *.bmp)")
@@ -1940,7 +1990,7 @@ class MainWindow(QMainWindow):
         self._log(f"模板已设为 {os.path.basename(path)}", theme.COLORS["accent"])
 
     def _start_region_pick(self, target: str = "color") -> None:
-        if self.current < 0 or self.region_picker is not None:
+        if not (0 <= self.current < len(self._flat)) or self.region_picker is not None:
             return
         self._region_target = target
         self.hide()
@@ -1953,7 +2003,7 @@ class MainWindow(QMainWindow):
         self.region_picker.show()
 
     def _on_region_picked(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         a = self._flat[self.current][0]
         target = getattr(self, "_region_target", "color")
@@ -2019,7 +2069,7 @@ class MainWindow(QMainWindow):
             a.cond_color = winapi.color_hex(sx, sy)
 
         target_list = self.actions
-        if self.current >= 0:
+        if 0 <= self.current < len(self._flat):
             cur, _depth, parent = self._flat[self.current]
             if cur.is_container:
                 target_list = cur.children
@@ -2112,6 +2162,12 @@ class MainWindow(QMainWindow):
         if self.current >= 0:
             self._duplicate(self.current)
 
+    def _duplicate_shortcut(self) -> None:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit)):
+            return
+        self._duplicate_current()
+
     def _move_index(self, index: int, delta: int) -> None:
         if not (0 <= index < len(self._flat)):
             return
@@ -2170,6 +2226,7 @@ class MainWindow(QMainWindow):
         active = [a for a in self.actions if a.enabled]
         if not active:
             self.lbl_steps.setToolTip("")
+            self.lbl_est.setText("")
             return
         total_ms = sum(a.estimate_ms() for a in active) + self.cfg.loop_interval_ms
         sec = total_ms / 1000
@@ -2186,7 +2243,7 @@ class MainWindow(QMainWindow):
         self.btn_del.setEnabled(self.current >= 0)
 
     # ================================================================ 坐标拾取
-    def _pick_delayed(self, setter) -> None:
+    def _pick_delayed(self, setter, guard_action: bool = True) -> None:
         """悬浮标志拾取：拖动十字到目标位置，确定后按当前任务组坐标模式换算。"""
         if self.picker is not None:
             self.picker.close()
@@ -2194,8 +2251,16 @@ class MainWindow(QMainWindow):
             return
         picker = PointPicker()
         self.picker = picker
+        target_action = (self._flat[self.current][0]
+                         if guard_action and 0 <= self.current < len(self._flat) else None)
 
         def done(x: int, y: int) -> None:
+            if guard_action and (
+                    not (0 <= self.current < len(self._flat))
+                    or self._flat[self.current][0] is not target_action):
+                self._toast("动作已切换，本次拾取已取消", theme.COLORS["warn"])
+                self.picker = None
+                return
             mode = "屏幕"
             target = (self.group.target_hwnd if self.group else 0) or self.cfg.target_hwnd
             cm = self.cfg.coord_space
@@ -2240,7 +2305,7 @@ class MainWindow(QMainWindow):
         self.g_y2.setValue(y)
 
     def _pick_for_current(self) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             self.add_action("click")
             return
         kind = self._flat[self.current][0].kind
@@ -2256,7 +2321,7 @@ class MainWindow(QMainWindow):
             self.add_action("click")
 
     def _test_action(self) -> None:
-        if self.current < 0:
+        if not (0 <= self.current < len(self._flat)):
             return
         a = self._flat[self.current][0]
         if not a.enabled:
@@ -2265,8 +2330,15 @@ class MainWindow(QMainWindow):
         cfg = self.cfg
         cfg.target_hwnd = self.groups[self.gi].target_hwnd
         self._set_status("1 秒后试运行这一步…", theme.COLORS["warn"])
-        QTimer.singleShot(1000, lambda: run_once(
-            a, cfg, lambda s: self._set_status(s, theme.COLORS["warn"])))
+
+        def do():
+            if (not (0 <= self.current < len(self._flat))
+                    or self._flat[self.current][0] is not a):
+                self._set_status("动作已切换或删除，试运行取消", theme.COLORS["warn"])
+                return
+            run_once(a, cfg, lambda s: self._set_status(s, theme.COLORS["warn"]))
+
+        QTimer.singleShot(1000, do)
 
     # ================================================================ 目标窗口
     def _start_pick_window(self) -> None:
@@ -2524,7 +2596,7 @@ class MainWindow(QMainWindow):
             data = json.loads(Path(path).read_text(encoding="utf-8"))
             if not isinstance(data.get("groups"), list):
                 raise ValueError("不是有效的 KeyClicker 方案文件（缺少 groups）")
-            name = data.get("name") or Path(path).stem
+            name = str(data.get("name") or Path(path).stem)
             base, n = name, 1
             while (PROFILE_DIR / f"{_safe_name(name)}.json").exists():
                 n += 1
@@ -2708,7 +2780,8 @@ class MainWindow(QMainWindow):
         if self._key_capture:
             self._stop_key_capture()
             return
-        if self.current < 0 or self._flat[self.current][0].kind != "key":
+        if (not (0 <= self.current < len(self._flat))
+                or self._flat[self.current][0].kind != "key"):
             return
         self._key_capture = True
         self._set_status("按下你要的组合键…（Esc 取消）", theme.COLORS["warn"])
@@ -2750,7 +2823,7 @@ class MainWindow(QMainWindow):
             elif self.mode == "simple":
                 self._pick_delayed(lambda x, y: (
                     self.sp_mode.set_value("fixed"),
-                    self.sp_x.setValue(x), self.sp_y.setValue(y)))
+                    self.sp_x.setValue(x), self.sp_y.setValue(y)), guard_action=False)
         elif hid == HK_STOP:
             # F8 是急停：不管当前在哪个页面，所有正在跑的都停
             if self.simple_runner and self.simple_runner.isRunning():
@@ -2771,9 +2844,9 @@ class MainWindow(QMainWindow):
         self.cfg.theme = theme.THEME_NAME
         self.btn_theme.setText("深色" if theme.THEME_NAME == "light" else "浅色")
         winapi.apply_dark_titlebar(int(self.winId()), theme.THEME_NAME == "dark")
-        for i in range(len(self.actions)):
+        for i in range(len(self._flat)):
             self._update_card(i)
-        if self.current >= 0:
+        if 0 <= self.current < len(self._flat):
             self._load_action(self._flat[self.current][0])
         if not (self.runner and self.runner.running):
             self.dot.set_color(theme.CURRENT["faint"])
@@ -2783,6 +2856,8 @@ class MainWindow(QMainWindow):
             self._draw_curve()
         if hasattr(self, "gm_hk_state"):
             self._game_update_hotkey_state()
+        if hasattr(self, "btn_coord"):
+            self._update_coord_button()
         self._save_timer.start()
 
     def _open_settings(self) -> None:
@@ -2802,6 +2877,10 @@ class MainWindow(QMainWindow):
             rows.append(("热键", False, f"{len(self.hotkeys.failed)} 个热键被其他程序占用"))
         else:
             rows.append(("热键", True, "F6 / F7 / F8 注册正常"))
+        if self.game_hotkeys and self.game_hotkeys.failed:
+            rows.append(("游戏热键", False, "一键连发热键被占用，换一个组合键"))
+        elif self.game_hotkeys:
+            rows.append(("游戏热键", True, "一键连发热键注册正常"))
 
         x, y = winapi.cursor_pos()
         winapi.move_to(x + 1, y)
@@ -2943,7 +3022,8 @@ class MainWindow(QMainWindow):
         btn.setMinimumHeight(34)
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(lambda: self._pick_delayed(
-            lambda x, y: (self.sp_x.setValue(x), self.sp_y.setValue(y))))
+            lambda x, y: (self.sp_x.setValue(x), self.sp_y.setValue(y)),
+            guard_action=False))
         box.addWidget(btn)
         row.addWidget(make_field("坐标  X / Y", bw), 1)
         lay.addLayout(row)
@@ -3035,8 +3115,7 @@ class MainWindow(QMainWindow):
             follow_cursor=self.sp_mode.value() == "follow",
         )
         self.simple_runner = MacroRunner([a], cfg, self)
-        self.simple_runner.progress.connect(
-            lambda steps, loop, idx, rep: self.sp_clicks.setText(str(steps)))
+        self.simple_runner.progress.connect(self._on_simple_progress)
         self.simple_runner.done.connect(self._simple_done)
         self.simple_runner.start()
         self.sp_start.setText("■  停止 (F6)")
@@ -3047,6 +3126,9 @@ class MainWindow(QMainWindow):
         self.sp_status.setText("运行中")
         self.sp_dot.set_color(theme.COLORS["ok"])
         self.sp_clicks.setText("0")
+
+    def _on_simple_progress(self, steps: int, loop: int, idx: int, rep: int) -> None:
+        self.sp_clicks.setText(str(steps))
 
     def _simple_done(self, ok: bool, msg: str) -> None:
         self.sp_start.setText("▶  开始 (F6)")
@@ -3084,6 +3166,7 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         self.gm_status = QLabel("未启动")
         self.gm_status.setObjectName("Muted")
+        self.gm_status.setMaximumWidth(180)
         self.gm_fire = QPushButton("连发：关")
         self.gm_fire.setObjectName("Mini")
         self.gm_fire.setMinimumWidth(88)
@@ -3323,7 +3406,7 @@ class MainWindow(QMainWindow):
     def _game_load(self) -> None:
         allowed = set(gamemod.GameConfig().__dict__.keys())
         raw = {k: v for k, v in (self.cfg.game or {}).items() if k in allowed}
-        g = gamemod.GameConfig(**raw)
+        g = gamemod.GameConfig.from_dict(raw)
         self.game_cfg = g
         self.gm_btn.set_value(g.rapid_button, emit=False)
         self.gm_hold.set_value(g.rapid_hold_button, emit=False)
@@ -3340,10 +3423,19 @@ class MainWindow(QMainWindow):
         self.gm_macro2_lbl.setText(self._macro_summary(g.macro_x2))
         self.gm_hk_edit.setText(g.rapid_hotkey)
         self.gm_mouse_trigger.set_value(g.rapid_trigger_mouse, emit=False)
+        self._game_sync()
         self._game_update_scope()
         self._game_update_hotkey_state()
+        if hasattr(self, "gm_status") and not (self.game_engine and self.game_engine.is_alive()):
+            self.gm_status.setText("未启动")
+            self.gm_status.setToolTip("")
+            self.gm_status.setStyleSheet("")
+            if hasattr(self, "gm_start"):
+                self.gm_start.setText("▶  启动")
         if getattr(self, "mode", "") == "game":
             self._game_ensure_hotkey()
+        if hasattr(self, "curve_view"):
+            self._draw_curve()
 
     def _game_sync(self) -> None:
         if not hasattr(self, "gm_btn"):
@@ -3533,6 +3625,7 @@ class MainWindow(QMainWindow):
 
     def _on_game_toggled(self, on: bool) -> None:
         if self.game_cfg:
+            self.game_cfg.rapid_enabled = bool(on)
             self.cfg.game = self.game_cfg.__dict__.copy()
         self._game_update_hotkey_state()
         self._toast(f"一键连发：{'开' if on else '关'}")
@@ -3568,6 +3661,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(300, self._game_check)
         self.gm_start.setText("■  停止")
         self.gm_status.setText("运行中")
+        self.gm_status.setToolTip("")
         self.gm_status.setStyleSheet(f"color:{theme.COLORS['ok']};")
         self._game_update_hotkey_state()
 
@@ -3750,6 +3844,7 @@ class MainWindow(QMainWindow):
     def _game_check(self) -> None:
         if self.game_engine and self.game_engine.error:
             self.gm_status.setText(self.game_engine.error)
+            self.gm_status.setToolTip(self.game_engine.error)
             self.gm_status.setStyleSheet(f"color:{theme.COLORS['danger']};")
             self._game_stop()
 
@@ -3763,6 +3858,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "gm_start"):
             self.gm_start.setText("▶  启动")
             self.gm_status.setText("未启动")
+            self.gm_status.setToolTip("")
             self.gm_status.setStyleSheet("")
             self._game_update_hotkey_state()
         if hasattr(self, "curve_view"):

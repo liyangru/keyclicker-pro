@@ -51,7 +51,7 @@ def read_region(x1: int, y1: int, x2: int, y2: int) -> list[tuple[str, float, in
 
     left, top = min(x1, x2), min(y1, y2)
     w, h = abs(x2 - x1) + 1, abs(y2 - y1) + 1
-    if w < 16 or h < 16 or w > 1920 or h > 1200:
+    if w < 16 or h < 16 or w > 4096 or h > 2400 or w * h > 12_000_000:
         return []
     raw = winapi.grab_region(left, top, w, h)
     if not raw:

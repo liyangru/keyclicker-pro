@@ -611,7 +611,12 @@ def background_text(text: str, target: int = 0, interval_ms: int = 10) -> bool:
     for ch in text:
         code = ord(ch)
         if code <= 0xFFFF:
-            user32.PostMessageW(wt.HWND(dst), WM_CHAR, code, 1)
+            units = [code]
+        else:
+            v = code - 0x10000
+            units = [0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF)]
+        for u in units:
+            user32.PostMessageW(wt.HWND(dst), WM_CHAR, u, 1)
             if interval_ms:
                 time.sleep(interval_ms / 1000.0)
     return True
@@ -940,22 +945,34 @@ def find_color(x1: int, y1: int, x2: int, y2: int, color: str, tol: int = 12,
     """在矩形区域内找颜色，返回命中的屏幕坐标；找不到返回 None。"""
     left, top = min(x1, x2), min(y1, y2)
     w, h = abs(x2 - x1) + 1, abs(y2 - y1) + 1
-    if w > 2000 or h > 2000:
+    if w <= 0 or h <= 0 or w * h > 24_000_000:
         return None
     data = grab_region(left, top, w, h)
     if not data:
         return None
     tr, tg, tb = hex_to_rgb(color)
     st = max(1, int(step))
-    stride = w * 4
-    for yy in range(0, h, st):
-        base = yy * stride
-        for xx in range(0, w, st):
-            i = base + xx * 4
-            b, g, r = data[i], data[i + 1], data[i + 2]
-            if abs(r - tr) <= tol and abs(g - tg) <= tol and abs(b - tb) <= tol:
-                return left + xx, top + yy
-    return None
+    try:
+        import numpy as np
+        arr = np.frombuffer(data, dtype=np.uint8).reshape(h, w, 4)[:, :, :3]
+        arr = arr[::st, ::st].astype(np.int16)
+        target = np.array([tb, tg, tr], dtype=np.int16)
+        mask = np.all(np.abs(arr - target) <= tol, axis=2)
+        found = np.argwhere(mask)
+        if len(found):
+            yy, xx = found[0]
+            return left + int(xx) * st, top + int(yy) * st
+        return None
+    except Exception:  # noqa: BLE001
+        stride = w * 4
+        for yy in range(0, h, st):
+            base = yy * stride
+            for xx in range(0, w, st):
+                i = base + xx * 4
+                b, g, r = data[i], data[i + 1], data[i + 2]
+                if abs(r - tr) <= tol and abs(g - tg) <= tol and abs(b - tb) <= tol:
+                    return left + xx, top + yy
+        return None
 
 
 # ================================================================ 找图（模板匹配）
@@ -978,7 +995,7 @@ def find_image(x1: int, y1: int, x2: int, y2: int, template, threshold: float = 
 
     left, top = min(x1, x2), min(y1, y2)
     w, h = abs(x2 - x1) + 1, abs(y2 - y1) + 1
-    if w < 8 or h < 8 or w > 1600 or h > 1200:
+    if w < 8 or h < 8 or w > 4096 or h > 2400 or w * h > 12_000_000:
         return None
     th, tw = template.shape[0], template.shape[1]
     if th > h or tw > w or th < 4 or tw < 4:

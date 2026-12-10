@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "7.4"
+APP_VER = "7.5"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -438,6 +438,7 @@ class MainWindow(QMainWindow):
         self._update_coord_button()
         if hasattr(self, "gm_btn"):
             self._game_load()
+        self._switch_mode(self.cfg.mode)
         self._apply_theme(self.cfg.theme)
         self._write_state()
         if load_error is not None:

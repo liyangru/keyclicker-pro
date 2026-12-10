@@ -258,7 +258,8 @@ class GameEngine(threading.Thread):
                 elif kind == "text":
                     winapi.foreground_text(str(a.get("text", "")), int(a.get("text_interval_ms", 15)))
                 elif kind == "delay":
-                    time.sleep(max(0, int(a.get("wait_ms", 0))) / 1000.0)
+                    if not self._sleep_abortable(max(0, int(a.get("wait_ms", 0))) / 1000.0):
+                        break
                 elif kind == "wheel":
                     winapi.foreground_wheel(int(a.get("x", 0)), int(a.get("y", 0)),
                                             int(a.get("wheel_amount", 3)),
@@ -332,3 +333,13 @@ class GameEngine(threading.Thread):
             if remain <= 0:
                 return True
             time.sleep(min(0.02, remain))
+
+    def _sleep_abortable(self, seconds: float) -> bool:
+        """游戏宏里的延时：引擎停止后立即中止，不继续跑后续动作。"""
+        end = time.perf_counter() + seconds
+        while self._alive:
+            remain = end - time.perf_counter()
+            if remain <= 0:
+                return True
+            time.sleep(min(0.02, remain))
+        return False

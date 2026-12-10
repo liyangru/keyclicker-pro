@@ -226,6 +226,22 @@ def main_check() -> int:
         winapi.mouse_down, winapi.mouse_up = old_down, old_up
         winapi.move_relative = old_move
 
+    # 9. 游戏侧键宏里的长延时必须随引擎停止中止
+    old_click_at = winapi.mouse_click_at
+    clicks = []
+    winapi.mouse_click_at = lambda x, y, button, hold: clicks.append((x, y))
+    ge2 = gamemod.GameEngine(lambda: gamemod.GameConfig())
+    th2 = threading.Thread(target=ge2._run_macro, args=(
+        [{"kind": "delay", "wait_ms": 1000}, {"kind": "click", "x": 1, "y": 1}],), daemon=True)
+    try:
+        th2.start()
+        time.sleep(0.03)
+        ge2._alive = False
+        th2.join(0.5)
+        results.append(("游戏宏长延时可中止", not clicks and not th2.is_alive()))
+    finally:
+        winapi.mouse_click_at = old_click_at
+
     for name, ok in results:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")
     ok_all = all(ok for _, ok in results)

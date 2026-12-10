@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.7"
+APP_VER = "6.8"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -266,6 +266,7 @@ class MainWindow(QMainWindow):
         self.mode = self.cfg.mode if self.cfg.mode in ("simple", "macro", "game") else "macro"
         self.simple_runner = None
         self.game_engine: gamemod.GameEngine | None = None
+        self._game_gen = 0
         self.game_hotkeys: winapi.HotkeyWorker | None = None
         self._game_hotkey_vk = 0
         self.game_cfg = gamemod.GameConfig()
@@ -2695,6 +2696,8 @@ class MainWindow(QMainWindow):
         self._log_key = None
 
     def _on_tick(self, desc: str, steps: int, loop: int) -> None:
+        if self.sender() is not self.runner:
+            return
         self.lbl_steps.setText(str(steps))
         self.lbl_loop.setText(str(loop))
         fm = QFontMetrics(self.lbl_now.font())
@@ -2706,6 +2709,8 @@ class MainWindow(QMainWindow):
             self._log(f"{desc}")
 
     def _on_done(self, ok: bool, msg: str) -> None:
+        if self.sender() is not self.runner:
+            return
         self.btn_start.setText("▶  开始 (F6)")
         self.btn_start.setProperty("running", "false")
         self.btn_start.style().unpolish(self.btn_start)
@@ -3164,9 +3169,13 @@ class MainWindow(QMainWindow):
         self.sp_clicks.setText("0")
 
     def _on_simple_progress(self, steps: int, loop: int, idx: int, rep: int) -> None:
+        if self.sender() is not self.simple_runner:
+            return
         self.sp_clicks.setText(str(steps))
 
     def _simple_done(self, ok: bool, msg: str) -> None:
+        if self.sender() is not self.simple_runner:
+            return
         self.sp_start.setText("▶  开始 (F6)")
         self.sp_start.setEnabled(True)
         self.sp_start.setProperty("running", "false")
@@ -3693,9 +3702,13 @@ class MainWindow(QMainWindow):
         self._game_sync()
         self.game_cfg.rapid_enabled = True
         self.cfg.game = self.game_cfg.__dict__.copy()
+        self._game_gen += 1
+        gen = self._game_gen
         self.game_engine = gamemod.GameEngine(
             lambda: self.game_cfg,
-            on_toggle=lambda on: self.bridge.game_toggled.emit(bool(on)),
+            on_toggle=lambda on, gen=gen: (
+                self.bridge.game_toggled.emit(bool(on))
+                if gen == self._game_gen else None),
         )
         self.game_engine.start()
         QTimer.singleShot(300, self._game_check)
@@ -3892,6 +3905,7 @@ class MainWindow(QMainWindow):
             self._toast("游戏引擎启动失败，详见日志", theme.COLORS["danger"])
 
     def _game_stop(self) -> None:
+        self._game_gen += 1
         if self.game_engine:
             self.game_engine.stop()
             self.game_engine = None

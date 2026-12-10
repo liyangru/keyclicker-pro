@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "7.3"
+APP_VER = "7.4"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -1579,7 +1579,10 @@ class MainWindow(QMainWindow):
                                 f"确定删除「{self.groups[idx].name}」及其全部动作吗？") != QMessageBox.Yes:
             return
         del self.groups[idx]
-        self.gi = min(self.gi, len(self.groups) - 1)
+        if idx < self.gi:
+            self.gi -= 1
+        else:
+            self.gi = min(self.gi, len(self.groups) - 1)
         self._rebuild_groups()
         self._select(0 if self.actions else -1)
         self._update_target_card()

@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "7.1"
+APP_VER = "7.2"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -2925,11 +2925,13 @@ class MainWindow(QMainWindow):
             rows.append(("游戏热键", True, "一键连发热键注册正常"))
 
         x, y = winapi.cursor_pos()
-        winapi.move_to(x + 1, y)
+        vx, _vy, vw, _vh = winapi.virtual_screen()
+        dx = 1 if x + 1 < vx + vw else -1
+        winapi.move_to(x + dx, y)
         _t.sleep(0.03)
         nx, ny = winapi.cursor_pos()
         winapi.move_to(x, y)
-        ok_input = abs(nx - (x + 1)) <= 2 and abs(ny - y) <= 2
+        ok_input = abs(nx - (x + dx)) <= 2 and abs(ny - y) <= 2
         rows.append(("输入模拟", ok_input,
                      "SendInput 正常" if ok_input else "光标没有移动，可能被安全软件拦截"))
 

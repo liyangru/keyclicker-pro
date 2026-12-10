@@ -55,6 +55,20 @@ def main_check() -> int:
     results.append(("简单模式拾取用屏幕坐标", (w.sp_x.value(), w.sp_y.value()) == (111, 222)))
     w.groups[0].target_hwnd = 0
 
+    # 2c. 游戏热键捕获时，鼠标点击的空组合键不能清空热键
+    class _FakeRec:
+        def stop(self):
+            pass
+
+    w.gm_hk_edit.setText("F9")
+    w._capture_game_hotkey = True
+    w._hotkey_recorder = _FakeRec()
+    w._on_game_key_captured("")
+    results.append(("空组合键不清空游戏热键",
+                    w.gm_hk_edit.text() == "F9" and w._capture_game_hotkey))
+    w._capture_game_hotkey = False
+    w._hotkey_recorder = None
+
     # 3. 条件停止必须终止无限循环
     stop_action = engine.Action(kind="delay", wait_ms=10, cond="window",
                                 cond_title="___no_such_window___", cond_fail="stop")

@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.9"
+APP_VER = "7.0"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -3625,6 +3625,14 @@ class MainWindow(QMainWindow):
         self._game_ensure_hotkey()
 
     def _game_capture_hotkey(self) -> None:
+        if getattr(self, "_capture_game_hotkey", False):
+            rec = getattr(self, "_hotkey_recorder", None)
+            if rec:
+                rec.stop()
+                self._hotkey_recorder = None
+            self._capture_game_hotkey = False
+            self._toast("已取消热键捕获")
+            return
         self._toast("请按下组合键（Esc 取消）", theme.COLORS["warn"])
         self._capture_game_hotkey = True
         self._hotkey_recorder = winapi.Recorder(
@@ -3632,7 +3640,7 @@ class MainWindow(QMainWindow):
         self._hotkey_recorder.start()
 
     def _on_game_key_captured(self, combo: str) -> None:
-        if not getattr(self, "_capture_game_hotkey", False):
+        if not getattr(self, "_capture_game_hotkey", False) or not combo:
             return
         rec = getattr(self, "_hotkey_recorder", None)
         if rec:
@@ -3972,6 +3980,11 @@ class MainWindow(QMainWindow):
         self._game_stop()
         try:
             self.hotkeys.stop()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "game_hotkeys", None):
+                self.game_hotkeys.stop()
         except Exception:
             pass
         self.save_profile()

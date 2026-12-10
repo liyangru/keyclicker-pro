@@ -89,6 +89,7 @@ class Action:
     cond_fail: str = "skip"
     cond_hit_x: int = 0               # 运行时：命中位置（找图/OCR）
     cond_hit_y: int = 0
+    cond_hit_valid: bool = False       # 命中 (0,0) 也是有效命中
     use_hit_point: bool = False       # 命中后把动作坐标改为命中点
     hit_offset_x: int = 0
     hit_offset_y: int = 0
@@ -108,7 +109,7 @@ class Action:
             "cond_x2", "cond_y2", "cond_tol", "cond_threshold", "cond_ocr_conf",
             "cond_hit_x", "cond_hit_y", "hit_offset_x", "hit_offset_y",
         }
-        bool_fields = {"enabled", "smooth", "use_hit_point"}
+        bool_fields = {"enabled", "smooth", "use_hit_point", "cond_hit_valid"}
         str_fields = {
             "kind", "note", "button", "keys", "key_mode", "text", "wheel_dir",
             "cond", "cond_color", "cond_title", "cond_image", "cond_text",
@@ -143,6 +144,7 @@ class Action:
             a.cond = "color"
         if a.cond not in COND_KINDS:
             a.cond = "none"
+        a.cond_hit_valid = False
         return a
 
     def to_dict(self) -> dict:
@@ -356,6 +358,7 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
                     hx = int(round(hx * cfg.scale_ref_w / cw))
                     hy = int(round(hy * cfg.scale_ref_h / ch))
             a.cond_hit_x, a.cond_hit_y = hx, hy
+            a.cond_hit_valid = True
             return True, ""
         return False, f"区域 {x1},{y1}-{x2},{y2} 内没找到 {a.cond_color}（容差 {a.cond_tol}）"
     if a.cond == "image":
@@ -381,6 +384,7 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
                 hx = int(round(hx * cfg.scale_ref_w / cw))
                 hy = int(round(hy * cfg.scale_ref_h / ch))
         a.cond_hit_x, a.cond_hit_y = hx, hy
+        a.cond_hit_valid = True
         return True, ""
     if a.cond == "ocr":
         import ocrutil
@@ -416,6 +420,7 @@ def check_condition(a: Action, cfg: RunConfig) -> tuple[bool, str]:
                         hx = int(round(hx * cfg.scale_ref_w / cw))
                         hy = int(round(hy * cfg.scale_ref_h / ch))
                 a.cond_hit_x, a.cond_hit_y = hx, hy
+                a.cond_hit_valid = True
                 return True, ""
         return False, f"区域内没有识别到「{target}」（共识别 {len(hits)} 处文字）"
 
@@ -494,7 +499,8 @@ class MacroRunner(QThread):
             return winapi.cursor_pos()
         x, y = a.x, a.y
         # 条件命中点跟随（找图/OCR 命中后点命中位置）
-        if a.use_hit_point and a.cond != "none" and (a.cond_hit_x or a.cond_hit_y):
+        if (a.use_hit_point and a.cond in ("color", "image", "ocr")
+                and a.cond_hit_valid):
             x = a.cond_hit_x + a.hit_offset_x
             y = a.cond_hit_y + a.hit_offset_y
         x, y = self._screen_point(x, y)

@@ -113,6 +113,13 @@ def main_check() -> int:
     except Exception as exc:  # noqa: BLE001
         results.append((f"找色/找图异常：{exc}", False))
 
+    # 3e. 命中点 (0,0) 也必须被 use_hit_point 采用
+    hit_zero = engine.Action(kind="click", x=100, y=100, cond="color",
+                             use_hit_point=True, cond_hit_x=0, cond_hit_y=0,
+                             cond_hit_valid=True)
+    mr2 = engine.MacroRunner([hit_zero], engine.RunConfig())
+    results.append(("命中点 (0,0) 生效", mr2._point(hit_zero) == (0, 0)))
+
     # 4. 曲线节点拖拽
     w.curve_view.resize(420, 112)
     w._draw_curve()

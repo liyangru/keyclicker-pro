@@ -76,7 +76,7 @@ from widgets import (
 )
 
 APP_NAME = "KeyClicker Pro"
-APP_VER = "6.6"
+APP_VER = "6.7"
 HK_START, HK_PICK, HK_STOP = 1, 2, 3
 PAGE_INDEX = {"click": 0, "key": 1, "text": 2, "delay": 3, "move": 4, "wheel": 5,
               "drag": 6, "loop": 7, "if": 8}
@@ -1662,8 +1662,10 @@ class MainWindow(QMainWindow):
         for w in (self.btn_test, self.btn_del, self.ed_after, self.ed_note, self.tg_enabled,
                   self.cb_cond, self.cond_stack, self.cond_fail, self.btn_cond_test,
                   self.btn_cond_clear, self.btn_cond_area, self.btn_cond_area_full,
-                  self.btn_cond_jump):
+                  self.btn_cond_jump, self.tg_hit, self.hit_dx, self.hit_dy):
             w.setEnabled(on)
+        if hasattr(self, "cond_box"):
+            self.cond_box.setEnabled(on)
 
     def _jump_to_condition(self) -> None:
         box = getattr(self, "cond_box", None)
@@ -1827,6 +1829,7 @@ class MainWindow(QMainWindow):
         if 0 <= self.current < len(self._flat):
             self._flat[self.current][0].cond_hit_x = 0
             self._flat[self.current][0].cond_hit_y = 0
+            self._flat[self.current][0].cond_hit_valid = False
         self._commit_action()
 
     def _cond_area_text(self, a: Action) -> str:
@@ -1871,6 +1874,7 @@ class MainWindow(QMainWindow):
                     and 0 <= self.current < len(self._flat))
         self.btn_cond_area.setEnabled(use_area)
         self.btn_cond_area_full.setEnabled(use_area)
+        self.tg_hit.setEnabled(a.cond in ("color", "image", "ocr"))
 
     def _clear_condition(self) -> None:
         if not (0 <= self.current < len(self._flat)):
@@ -1881,6 +1885,7 @@ class MainWindow(QMainWindow):
         if 0 <= self.current < len(self._flat):
             self._flat[self.current][0].cond_hit_x = 0
             self._flat[self.current][0].cond_hit_y = 0
+            self._flat[self.current][0].cond_hit_valid = False
 
     def _pick_condition_area(self) -> None:
         if not (0 <= self.current < len(self._flat)):
@@ -1895,6 +1900,7 @@ class MainWindow(QMainWindow):
             return
         a = self._flat[self.current][0]
         a.cond_x = a.cond_y = a.cond_x2 = a.cond_y2 = 0
+        a.cond_hit_valid = False
         self._update_area_labels(a)
         self._update_cond_summary(a)
         self._commit_action()
@@ -1920,7 +1926,7 @@ class MainWindow(QMainWindow):
             color = theme.COLORS["ok"]
         elif ok:
             hit = ""
-            if a.cond in ("color", "image", "ocr") and (a.cond_hit_x or a.cond_hit_y):
+            if a.cond in ("color", "image", "ocr") and a.cond_hit_valid:
                 hit = f" · 命中 {a.cond_hit_x},{a.cond_hit_y}"
             text = f"成立{hit}"
             color = theme.COLORS["ok"]
@@ -2026,6 +2032,7 @@ class MainWindow(QMainWindow):
             self.show()
             return
         a = self._flat[self.current][0]
+        a.cond_hit_valid = False
         self._region_action = None
         target = getattr(self, "_region_target", "color")
         w, h = max(2, x2 - x1 + 1), max(2, y2 - y1 + 1)
